@@ -96,6 +96,7 @@ ssh -L 8090:127.0.0.1:8090 user@你的VPS
 ## 目录与文档
 
 - 安装目录：`/etc/sing-box/`（`config.json`、`inbounds/`、`meta/`、`certs/`、`backups/`）。
+- 全量一键安装完整用法（参数、步骤、排错）：[ONEKEY.md](ONEKEY.md)
 - 详细安装步骤、在线/离线方式、systemd 托管：[INSTALL.md](INSTALL.md)
 - 与 233boy 等方案的对比：[COMPARISON.md](COMPARISON.md)
 
