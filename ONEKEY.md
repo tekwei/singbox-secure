@@ -13,13 +13,13 @@
 **wget 版**
 
 ```bash
-bash <(wget -qO- https://raw.githubusercontent.com/tekwei/singbox-secure/main/onekey.sh)
+bash <(wget -qO- https://github.com/tekwei/singbox-secure/raw/main/onekey.sh)
 ```
 
 **curl 版**
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/tekwei/singbox-secure/main/onekey.sh)
+bash <(curl -fsSL https://github.com/tekwei/singbox-secure/raw/main/onekey.sh)
 ```
 
 > `<(...)` 是 bash 的进程替换，需 bash（Ubuntu/CentOS 默认都是）。脚本不会写入本地磁盘，直接从网络读入执行。
@@ -56,13 +56,13 @@ onekey.sh [-v VERSION] [--reset-web-password] [-h|--help]
 
 ```bash
 # 安装指定版本
-bash <(curl -fsSL https://raw.githubusercontent.com/tekwei/singbox-secure/main/onekey.sh) -v v1.14.9
+bash <(curl -fsSL https://github.com/tekwei/singbox-secure/raw/main/onekey.sh) -v v1.14.9
 
 # 重置面板密码（忘记密码时）
-bash <(curl -fsSL https://raw.githubusercontent.com/tekwei/singbox-secure/main/onekey.sh) --reset-web-password
+bash <(curl -fsSL https://github.com/tekwei/singbox-secure/raw/main/onekey.sh) --reset-web-password
 
 # 只看帮助
-bash <(curl -fsSL https://raw.githubusercontent.com/tekwei/singbox-secure/main/onekey.sh) --help
+bash <(curl -fsSL https://github.com/tekwei/singbox-secure/raw/main/onekey.sh) --help
 ```
 
 > 注意：`-v 1.14.9`（不带 `v`）会因上游 tag 不存在而 404。要么写 `-v v1.14.9`，要么省略走 latest。

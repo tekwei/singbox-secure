@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # onekey.sh - 全量一键安装：核心 + CLI + Web 面板 + 服务 + 健康检查，一次跑完
 # 一行命令：
-#   bash <(wget -qO- https://raw.githubusercontent.com/tekwei/singbox-secure/main/onekey.sh)
-#   bash <(curl -fsSL https://raw.githubusercontent.com/tekwei/singbox-secure/main/onekey.sh)
+#   bash <(wget -qO- https://github.com/tekwei/singbox-secure/raw/main/onekey.sh)
+#   bash <(curl -fsSL https://github.com/tekwei/singbox-secure/raw/main/onekey.sh)
 set -euo pipefail
 
 ARCHIVE_URL="https://github.com/tekwei/singbox-secure/archive/64ffd39.tar.gz"

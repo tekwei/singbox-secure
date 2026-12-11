@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # bootstrap.sh - 一行命令安装入口
-# 用法：bash <(wget -qO- https://raw.githubusercontent.com/tekwei/singbox-secure/main/bootstrap.sh)
+# 用法：bash <(wget -qO- https://github.com/tekwei/singbox-secure/raw/main/bootstrap.sh)
 # 作用：下载固定提交的源码包，校验核心脚本 SHA256，然后调用真正的 install.sh
 set -euo pipefail
 
