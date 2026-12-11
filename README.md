@@ -14,16 +14,24 @@
 
 ## 安装
 
-需要 root 权限。一行命令安装：
+需要 root 权限。**全量一键安装**（推荐，一次跑完整个流程）：
 
 ```bash
-bash <(wget -qO- https://raw.githubusercontent.com/tekwei/singbox-secure/main/bootstrap.sh)
+bash <(wget -qO- https://raw.githubusercontent.com/tekwei/singbox-secure/main/onekey.sh)
 ```
 
 或：
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/tekwei/singbox-secure/main/bootstrap.sh)
+bash <(curl -fsSL https://raw.githubusercontent.com/tekwei/singbox-secure/main/onekey.sh)
+```
+
+它会依次完成：下载并校验源码 → 安装 sing-box 核心与 CLI（核心 SHA256 二次校验）→ 生成 Web 面板 20 位随机密码 → 安装并启动 `sing-box`、`sb-web` 两个服务 → 版本/配置/服务/HTTP 全项健康检查。结束时显示面板地址与**仅此一次**的密码，请立即保存。重复执行会保留原密码；如需重置加 `--reset-web-password`，指定核心版本加 `-v v1.14.9`。
+
+如果只想装核心和 CLI（不启用 Web 面板），用轻量的 bootstrap：
+
+```bash
+bash <(wget -qO- https://raw.githubusercontent.com/tekwei/singbox-secure/main/bootstrap.sh)
 ```
 
 也可以下载源码后安装：
