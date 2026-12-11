@@ -1,0 +1,774 @@
+#!/usr/bin/env bash
+# sb - sing-box 安全管理 CLI
+# 设计：安全优先。删除需确认、变更先备份、check 通过才重启、失败回滚。
+set -euo pipefail
+
+# 数字直调：/usr/local/bin/1..27 都是指向本脚本的符号链接。
+# 当以数字名被调用时，把该数字作为第一个参数注入，等价于 `sb <数字>`。
+SELF_NAME=${0##*/}
+NUM_ALIAS=0
+if [[ $SELF_NAME =~ ^[0-9]+$ ]]; then
+  NUM_ALIAS=$SELF_NAME
+  set -- "$NUM_ALIAS" "$@"
+fi
+
+# 必须在加载库之前判断：非 root 无法穿越 /etc/sing-box(750)，
+# 否则会先触发 source 失败，给出误导性的 "No such file" 报错。
+# 注意：绝不回显 "$*"——参数可能含密码/密钥，泄露到终端或日志。
+# 修复（审查 P3）：help/version 是纯只读、不碰 /etc/sing-box，普通用户也应能查看。
+if [[ $EUID -ne 0 ]]; then
+  case ${1:-} in
+    help|-h|--help|h|v|version|27) ;;  # 放行
+    *)
+      printf '需要 root 权限：请使用 sudo %s，或 sudo -i 后再执行。\n' "$SELF_NAME" >&2
+      exit 1 ;;
+  esac
+fi
+
+if [[ -d /etc/sing-box ]]; then
+  SELF=/etc/sing-box
+else
+  SELF=$(cd "$(dirname "$0")" && pwd)
+fi
+source "$SELF/lib/common.sh"
+source "$SELF/lib/config.sh"
+source "$SELF/lib/protocols.sh"
+
+VERSION=1.0.0
+
+# ---------- 全局参数 ----------
+# 修复（审查 P3）：原先全局摘掉 -f，若某个参数值恰好是 "-f"（如密码）会被吞。
+# 长选项 --force 不会是合法参数值，仍全局识别；单字符 -f 只在"最后一个参数"时识别。
+FORCE=0; ARGS=()
+for a in "$@"; do
+  case $a in --force) FORCE=1 ;; *) ARGS+=("$a") ;; esac
+done
+# 末尾的 -f 单独剥离（del/rollback 的 --force 简写）
+if ((${#ARGS[@]} > 0)) && [[ ${ARGS[-1]} == -f ]]; then
+  FORCE=1; unset 'ARGS[${#ARGS[@]}-1]'
+fi
+if ((${#ARGS[@]})); then set -- "${ARGS[@]}"; else set --; fi
+
+NO_ARGS=0; (($# == 0)) && NO_ARGS=1
+cmd=${1:-help}; [[ $# -gt 0 ]] && shift || true
+
+# ---------- 数字快捷编号 ----------
+# sb 1        -> sb add reality（其余参数继续透传，如 sb 11 ss-443）
+# 需要选择配置的编号（info/url/qr/del）若未给 name，会列出配置让你选。
+number_to_seq() {
+  case ${1:-} in
+    1)  NUMBER_SEQ="add reality" ;;
+    2)  NUMBER_SEQ="add hy2" ;;
+    3)  NUMBER_SEQ="add ss" ;;
+    4)  NUMBER_SEQ="add tuic" ;;
+    5)  NUMBER_SEQ="add trojan" ;;
+    6)  NUMBER_SEQ="add vmess" ;;
+    7)  NUMBER_SEQ="info" ;;
+    8)  NUMBER_SEQ="url" ;;
+    9)  NUMBER_SEQ="qr" ;;
+    10) NUMBER_SEQ="change" ;;
+    11) NUMBER_SEQ="del" ;;
+    12) NUMBER_SEQ="backup" ;;
+    13) NUMBER_SEQ="backups" ;;
+    14) NUMBER_SEQ="rollback" ;;
+    15) NUMBER_SEQ="status" ;;
+    16) NUMBER_SEQ="log" ;;
+    17) NUMBER_SEQ="logs" ;;
+    18) NUMBER_SEQ="check" ;;
+    19) NUMBER_SEQ="start" ;;
+    20) NUMBER_SEQ="stop" ;;
+    21) NUMBER_SEQ="restart" ;;
+    22) NUMBER_SEQ="bbr" ;;
+    23) NUMBER_SEQ="update" ;;
+    24) NUMBER_SEQ="web setup" ;;
+    25) NUMBER_SEQ="web start" ;;
+    26) NUMBER_SEQ="uninstall" ;;
+    27) NUMBER_SEQ="help" ;;
+    28) NUMBER_SEQ="gen" ;;
+    29) NUMBER_SEQ="bin" ;;
+    *)  return 1 ;;
+  esac
+}
+
+prompt_name() {
+  local key=${1:-}
+  [[ -n $key ]] && { printf '%s' "$key"; return 0; }
+  local -a tags=(); local f t
+  [[ -d $MDIR ]] || die "暂无配置可操作"
+  for f in "$MDIR"/*.json; do
+    [[ -e $f ]] || continue
+    t=${f##*/}; t=${t%.json}; tags+=("$t")
+  done
+  ((${#tags[@]})) || die "暂无配置可操作"
+  printf '请选择配置：\n' >&2
+  local i=1
+  for t in "${tags[@]}"; do printf '  %d) %s\n' "$i" "$t" >&2; ((i++)); done
+  local ans
+  printf '输入编号或 tag: ' >&2; read -r ans || die "已取消"
+  if [[ $ans =~ ^[0-9]+$ ]] && (( ans>=1 && ans<=${#tags[@]} )); then
+    printf '%s' "${tags[$((ans-1))]}"
+  else
+    [[ -n $ans ]] || die "已取消"
+    printf '%s' "$ans"
+  fi
+}
+
+if [[ $cmd =~ ^[0-9]+$ ]]; then
+  number_to_seq "$cmd" || die "无效编号：$cmd（运行 sb 查看编号菜单）"
+  # 需要 name 的编号：未提供时交互选择
+  case $cmd in
+    7|8|9|11) [[ -n ${1:-} ]] || set -- "$(prompt_name)" ;;
+  esac
+  read -r -a _pre <<< "$NUMBER_SEQ"
+  set -- "${_pre[@]}" "$@"
+  cmd=$1; shift
+fi
+
+need_root
+
+# ---------- 交互式裸菜单 ----------
+# 仅当直接运行 sb 且无参数、stdin 是终端时启用。
+# 管道/Cron/Web 捕获场景（stdin 非 TTY）回退到打印帮助，绝不阻塞。
+interactive_menu() {
+  local ans cont seq extra line menu
+  local -a pre=() argv=()
+  # 双色菜单：标题亮绿(92)、正文浅绿(32)；仅交互式终端上色，
+  # 管道/Cron/Web 捕获时输出纯文本，避免 ANSI 码污染 stdout。
+  local BRIGHT= LIGHT= RESET=
+  if [[ -t 1 ]]; then
+    BRIGHT=$'\033[92m'; LIGHT=$'\033[32m'; RESET=$'\033[0m'
+  fi
+  while :; do
+    printf '\n%s=== sing-box 管理菜单 ===%s\n' "$BRIGHT" "$RESET"
+    printf '%s当前配置：%s 条%s\n' "$BRIGHT" "$(ls "$MDIR"/*.json 2>/dev/null | wc -l)" "$RESET"
+    menu=$(cat <<'EOF'
+  1) add reality     添加 Reality 入站
+  2) add hy2         添加 Hysteria2 入站
+  3) add ss          添加 Shadowsocks 2022 入站
+  4) add tuic        添加 TUIC v5 入站
+  5) add trojan      添加 Trojan 入站
+  6) add vmess       添加 VMess + WS + TLS 入站
+  7) info            查看配置详情
+  8) url             输出分享链接
+  9) qr              生成二维码
+ 10) change          修改配置参数
+ 11) del             删除配置（先备份）
+ 12) backup          创建备份
+ 13) backups         列出备份
+ 14) rollback        回滚备份
+ 15) status          服务运行状态
+ 16) log             实时日志（Ctrl-C 退出）
+ 17) logs            最近日志
+ 18) check           校验配置
+ 19) start           启动服务
+ 20) stop            停止服务
+ 21) restart         重启服务
+ 22) bbr             启用 BBR 加速
+ 23) update          更新核心与脚本
+ 24) web setup       初始化 Web 面板密码
+ 25) web start       启动 Web 面板
+ 26) uninstall       卸载 sing-box
+ 27) help            显示帮助菜单
+ 28) gen             干跑生成 JSON
+ 29) bin             透传原生命令
+EOF
+)
+    if [[ -z $RESET ]]; then
+      printf '%s\n' "$menu"
+    else
+      while IFS= read -r line; do
+        printf '%s%s%s\n' "$LIGHT" "$line" "$RESET"
+      done <<< "$menu"
+    fi
+    printf '%s输入编号（回车退出）: %s' "$BRIGHT" "$RESET"
+    IFS= read -r ans || return 0
+    [[ -n $ans ]] || return 0
+    if [[ ! $ans =~ ^[0-9]+$ ]] || ! number_to_seq "$ans"; then
+      warn "无效编号：$ans（1-29）"; continue
+    fi
+    seq=$NUMBER_SEQ; argv=()
+    case $ans in
+      7|8|9|11)
+        argv+=("$(prompt_name "")") ;;
+      10)
+        argv+=("$(prompt_name "")")
+        printf '变更项 (port/id/pass/host/path/method): ' >&2
+        IFS= read -r extra || return 0
+        [[ -n $extra ]] || { warn "已取消"; continue; }
+        argv+=("$extra")
+        printf '新值 (auto=自动生成): ' >&2
+        IFS= read -r extra || return 0
+        argv+=("${extra:-auto}") ;;
+    esac
+    read -r -a pre <<< "$seq"
+    printf '%s[执行] %s %s%s\n' "$BRIGHT" "$seq" "${argv[*]:-}" "$RESET" >&2
+    dispatch "${pre[@]}" "${argv[@]}" || warn "命令执行失败"
+    printf '\n%s按回车返回菜单，输入 q 退出: %s' "$BRIGHT" "$RESET"
+    IFS= read -r cont || return 0
+    [[ $cont == [qQ] ]] && return 0
+  done
+}
+
+server_ip() {
+  local ip
+  ip=$(curl -fsS --max-time 4 https://api.ipify.org 2>/dev/null || true)
+  [[ -z $ip ]] && ip=$(hostname -I 2>/dev/null | awk '{print $1}')
+  [[ -z $ip ]] && ip=$(ip -4 addr show scope global 2>/dev/null | awk '/inet /{sub(/\/.*/,"",$2); print $2; exit}')
+  [[ -n $ip ]] || die "无法获取本机 IP，请显式指定域名/IP"
+  printf '%s' "$ip"
+}
+
+auto_val() {
+  case $1 in
+    port) rand_port ;;
+    uuid) new_uuid ;;
+    host) server_ip ;;
+    path) printf '/%s' "$(rand_hex 6)" ;;
+    pass) rand_password ;;
+  esac
+}
+
+resolve() {
+  local v=$1 kind=$2
+  [[ $v == auto || -z $v ]] && auto_val "$kind" || printf '%s' "$v"
+}
+
+# ---------- add ----------
+cmd_add() {
+  local proto=${1:-}; [[ -n $proto ]] || die "用法：sb add <reality|hy2|ss|tuic|trojan|vmess> [参数...]"
+  [[ -x $BIN ]] || die "核心未安装，请先运行 install.sh"
+  shift
+  local port uuid host pass path method sni tag local_pass
+  case $proto in
+    reality|r)
+      port=$(resolve "${1:-auto}" port); check_port "$port"
+      uuid=$(resolve "${2:-auto}" uuid); check_uuid "$uuid"
+      sni=${3:-$(auto_val host)}; check_host "$sni"
+      tag="reality-$port"
+      [[ ${DRY_RUN:-0} == 0 && -e $MDIR/$tag.json ]] && die "名称已存在：$tag（请先 del）"
+      with_transaction "add $tag" add_reality "$tag" "$port" "$uuid" "$sni"
+      ;;
+    hy2|hy|hysteria2)
+      port=$(resolve "${1:-auto}" port); check_port "$port"
+      pass=$(resolve "${2:-auto}" pass)
+      host=$(resolve "${3:-auto}" host); check_host "$host"
+      tag="hy2-$port"
+      [[ ${DRY_RUN:-0} == 0 && -e $MDIR/$tag.json ]] && die "名称已存在：$tag"
+      with_transaction "add $tag" add_hy2 "$tag" "$port" "$pass" "$host"
+      ;;
+    ss|shadowsocks)
+      port=$(resolve "${1:-auto}" port); check_port "$port"
+      local_pass=${2:-auto}
+      method=${3:-auto}
+      if [[ $method == auto ]]; then method=2022-blake3-aes-128-gcm; fi
+      case $method in
+        2022-blake3-aes-128-gcm|2022-blake3-aes-256-gcm) ;;
+        *) die "不支持的加密方式：$method" ;;
+      esac
+      tag="ss-$port"
+      [[ ${DRY_RUN:-0} == 0 && -e $MDIR/$tag.json ]] && die "名称已存在：$tag"
+      with_transaction "add $tag" add_ss "$tag" "$port" "$method" "$local_pass"
+      ;;
+    tuic)
+      port=$(resolve "${1:-auto}" port); check_port "$port"
+      uuid=$(resolve "${2:-auto}" uuid); check_uuid "$uuid"
+      host=$(resolve "${3:-auto}" host); check_host "$host"
+      tag="tuic-$port"
+      [[ ${DRY_RUN:-0} == 0 && -e $MDIR/$tag.json ]] && die "名称已存在：$tag"
+      with_transaction "add $tag" add_tuic "$tag" "$port" "$uuid" "$host"
+      ;;
+    trojan)
+      port=$(resolve "${1:-auto}" port); check_port "$port"
+      pass=$(resolve "${2:-auto}" pass)
+      host=$(resolve "${3:-auto}" host); check_host "$host"
+      tag="trojan-$port"
+      [[ ${DRY_RUN:-0} == 0 && -e $MDIR/$tag.json ]] && die "名称已存在：$tag"
+      with_transaction "add $tag" add_trojan "$tag" "$port" "$pass" "$host"
+      ;;
+    vmess|ws)
+      port=$(resolve "${1:-auto}" port); check_port "$port"
+      uuid=$(resolve "${2:-auto}" uuid); check_uuid "$uuid"
+      host=$(resolve "${3:-auto}" host); check_host "$host"
+      path=$(resolve "${4:-auto}" path); check_path "$path"
+      tag="vmess-$port"
+      [[ ${DRY_RUN:-0} == 0 && -e $MDIR/$tag.json ]] && die "名称已存在：$tag"
+      with_transaction "add $tag" add_vmess "$tag" "$port" "$uuid" "$host" "$path"
+      ;;
+    *) die "未知协议：$proto。支持 reality / hy2 / ss / tuic / trojan / vmess" ;;
+  esac
+  # 干跑只打印生成的 JSON，不读刚生成的文件
+  [[ ${DRY_RUN:-0} == 1 ]] && return 0
+  # 详情卡含明文密码与分享链接，仅在真正的人机交互终端展示；
+  # Web/Cron/管道捕获时保持 stdout 干净，避免密钥进入 API 响应或日志。
+  if [[ -t 1 ]]; then
+    printf '\n'
+    show_config_card "$MDIR/$tag.json"
+  fi
+}
+
+# ---------- gen：干跑生成，只输出 JSON，不落盘、不重启 ----------
+cmd_gen() {
+  local proto=${1:-}
+  [[ -n $proto ]] || die "用法：sb gen <协议> [参数...]（参数与 sb add 相同）"
+  [[ -x $BIN ]] || die "核心未安装，请先运行 install.sh"
+  DRY_RUN=1; GEN_INBOUND=; GEN_META=
+  local rc=0
+  cmd_add "$@" || rc=$?
+  DRY_RUN=0
+  (( rc == 0 )) || return "$rc"
+  [[ -n $GEN_INBOUND && -n $GEN_META ]] || die "生成失败：未得到 JSON"
+  jq -n --argjson inbound "$GEN_INBOUND" --argjson meta "$GEN_META" \
+    '{inbound:$inbound, meta:$meta}'
+}
+
+# ---------- bin：受限透传 sing-box 原生子命令 ----------
+cmd_bin() {
+  local sub=${1:-}
+  case $sub in
+    check|format|generate|geoip|geosite|merge|rule-set|tools) ;;
+    "") die "用法：sb bin <check|format|generate|geoip|geosite|merge|rule-set|tools> [参数...]" ;;
+    *)  die "禁止的原生子命令：$sub（run 必须由 systemd 托管，禁止透传）" ;;
+  esac
+  [[ -x $BIN ]] || die "核心未安装，请先运行 install.sh"
+  "$BIN" "$@"
+}
+
+# ---------- change ----------
+apply_change() {
+  local mf=$1 inf=$2 opt=$3 val=$4 newtag=${5:-}
+  local p; p=$(jq -r .protocol "$mf")
+  # 审查 P3：端口变更后 tag/文件名必须跟着新端口走，否则按 tag 或端口检索会错位。
+  local dst_inf=$inf dst_mf=$mf
+  if [[ -n $newtag && $opt == port ]]; then
+    dst_inf=$INDIR/$newtag.json
+    dst_mf=$MDIR/$newtag.json
+  fi
+  local t1; t1=$(mktemp "$TMPI/ch.XXXXXX")
+  local t2; t2=$(mktemp "$TMPI/cm.XXXXXX")
+  case $opt in
+    port)
+      check_port "$val"
+      jq --argjson v "$((10#$val))" '.listen_port=$v' "$inf" > "$t1"
+      jq --argjson v "$((10#$val))" '.port=$v' "$mf" > "$t2"
+      ;;
+    id|uuid)
+      [[ $p == reality || $p == tuic || $p == vmess ]] || die "id 仅适用于 reality/tuic/vmess"
+      check_uuid "$val"
+      jq --arg v "$val" '.users[0].uuid=$v' "$inf" > "$t1"
+      jq --arg v "$val" '.uuid=$v' "$mf" > "$t2"
+      ;;
+    pass|passwd)
+      [[ $p == hy2 || $p == ss || $p == tuic || $p == trojan ]] || die "pass 仅适用于 hy2/ss/tuic/trojan"
+      [[ -n $val ]] || die "密码不能为空"
+      jq --arg v "$val" 'if .users then .users[0].password=$v else .password=$v end' "$inf" > "$t1"
+      jq --arg v "$val" '.pass=$v' "$mf" > "$t2"
+      ;;
+    host|sni)
+      check_host "$val"
+      if [[ $p == reality ]]; then
+        # Reality 的 server IP 不随 SNI 变化
+        jq --arg v "$val" '.tls.server_name=$v | .tls.reality.handshake.server=$v' "$inf" > "$t1"
+        jq --arg v "$val" '.sni=$v' "$mf" > "$t2"
+      else
+        # 直接调用（非进程替换）：die 能中断主流程，host 含空格不切碎
+        ensure_cert "$val"; local cert=$CERT_PATH key=$KEY_PATH
+        jq --arg v "$val" --arg c "$cert" --arg k "$key" \
+          '.tls.server_name=$v | .tls.certificate_path=$c | .tls.key_path=$k' "$inf" > "$t1"
+        jq --arg v "$val" '.host=$v | .sni=$v' "$mf" > "$t2"
+      fi
+      ;;
+    path)
+      [[ $p == vmess ]] || die "path 仅适用于 vmess"
+      check_path "$val"
+      jq --arg v "$val" '.transport.path=$v' "$inf" > "$t1"
+      jq --arg v "$val" '.path=$v' "$mf" > "$t2"
+      ;;
+    method)
+      [[ $p == ss ]] || die "method 仅适用于 ss"
+      # 密钥长度必须与加密方式匹配，否则 sing-box check 报 bad key
+      local np
+      case $val in
+        2022-blake3-aes-128-gcm) np=$(openssl rand -base64 16) ;;
+        2022-blake3-aes-256-gcm) np=$(openssl rand -base64 32) ;;
+        *) die "不支持的加密方式：$val" ;;
+      esac
+      jq --arg m "$val" --arg p "$np" '.method=$m | .password=$p' "$inf" > "$t1"
+      jq --arg m "$val" --arg p "$np" '.method=$m | .pass=$p' "$mf" > "$t2"
+      ;;
+    *) die "不支持的变更项：$opt（port/id/pass/host/path/method）" ;;
+  esac
+  # 同步 inbound / meta 内的 tag 字段，再原子落到（可能改名的）目标文件
+  if [[ $dst_inf != "$inf" ]]; then
+    jq --arg t "$newtag" '.tag=$t' "$t1" > "$t1.tag" || return 1
+    mv -f "$t1.tag" "$t1"
+    jq --arg t "$newtag" '.tag=$t' "$t2" > "$t2.tag" || return 1
+    mv -f "$t2.tag" "$t2"
+  fi
+  mv -f "$t1" "$dst_inf"; chmod 600 "$dst_inf"
+  mv -f "$t2" "$dst_mf"; chmod 600 "$dst_mf"
+  if [[ $dst_inf != "$inf" ]]; then rm -f "$inf" "$mf"; fi
+}
+
+cmd_change() {
+  local key=${1:-} opt=${2:-} val=${3:-auto}
+  [[ -n $key && -n $opt ]] || die "用法：sb change <name> <port|id|pass|host|path|method> <值|auto>"
+  local mf; mf=$(pick_meta "$key")
+  local tag; tag=$(jq -r .tag "$mf")
+  local inf="$INDIR/$tag.json"
+  [[ -f $inf ]] || die "缺少 inbound 文件：$inf"
+  if [[ $val == auto ]]; then
+    case $opt in
+      port) val=$(rand_port) ;;
+      id) val=$(new_uuid) ;;
+      pass)
+        # SS2022 密钥长度必须与加密方式匹配：128 位=base64 16 字节(24 字符)，
+        # 256 位=base64 32 字节(44 字符)。用通用 hex 口令会导致客户端握手失败。
+        if [[ $(jq -r .protocol "$mf") == ss ]]; then
+          case $(jq -r .method "$mf") in
+            2022-blake3-aes-256-gcm) val=$(openssl rand -base64 32) ;;
+            *)                        val=$(openssl rand -base64 16) ;;
+          esac
+        else
+          val=$(rand_password)
+        fi
+        ;;
+      path) val=$(auto_val path) ;;
+      host) val=$(jq -r '.host // .sni' "$mf") ;;
+      method) val=$(jq -r .method "$mf") ;;
+    esac
+  fi
+  # 审查 P3：改端口时提前校验目标名称/端口占用（此时尚未写盘，失败零副作用）
+  local newtag=$tag
+  if [[ $opt == port ]]; then
+    check_port "$val"                    # 先验证，避免 10# 算术展开遇到非法值
+    local np=$((10#$val))
+    newtag="$(jq -r .protocol "$mf")-$np"
+    check_tag "$newtag"
+    if [[ $newtag != "$tag" ]]; then
+      [[ -e $INDIR/$newtag.json || -e $MDIR/$newtag.json ]] && die "目标名称已存在：$newtag（请先 del）"
+    fi
+    local fm fp
+    for fm in "$MDIR"/*.json; do
+      [[ -f $fm && $fm != "$mf" ]] || continue
+      fp=$(jq -r '.port // ""' "$fm" 2>/dev/null)
+      [[ $fp == "$np" ]] && die "端口 $np 已被配置 $(basename "$fm" .json) 占用"
+    done
+  fi
+  # 敏感变更只记录"已变更"，绝不把新密码/密钥写进日志（含 journald/审计）
+  case $opt in
+    pass|passwd|method) log "变更 $tag / $opt (值已隐藏)" ;;
+    *)                  log "变更 $tag / $opt -> $val" ;;
+  esac
+  with_transaction "change $tag $opt" apply_change "$mf" "$inf" "$opt" "$val" "$newtag"
+  # 同上：详情卡含密钥，非交互终端不输出。改名后展示新文件名对应的详情卡。
+  if [[ $newtag != "$tag" ]]; then mf=$MDIR/$newtag.json; tag=$newtag; fi
+  if [[ -t 1 ]]; then show_config_card "$mf"; fi
+}
+
+# ---------- 配置详情卡（233boy 风格：字段对齐 + 值高亮） ----------
+# 仅在 TTY 上色；管道/测试/Web 捕获时保持纯文本。
+# 视觉宽度用 wc -L（GNU coreutils 计中文为 2 列），不可用时回退字符数。
+vis_width() {
+  local s=$1 w
+  w=$(printf '%s' "$s" | wc -L 2>/dev/null | tr -d '[:space:]')
+  if [[ $w =~ ^[0-9]+$ ]] && (( w > 0 )); then printf '%s' "$w"; else printf '%s' "${#s}"; fi
+}
+pad_label() {
+  local s=$1 w pad
+  w=$(vis_width "$s")
+  pad=$((24 - w))
+  if (( pad < 1 )); then pad=1; fi
+  printf '%s%*s' "$s" "$pad" ''
+}
+card_line() {
+  local LIGHT=$1 VAL=$2 OFF=$3 label=$4 value=$5
+  printf '%s%s%s = %s%s%s\n' "$LIGHT" "$(pad_label "$label")" "$OFF" "$VAL" "$value" "$OFF"
+}
+show_config_card() {
+  local mf=$1
+  local p tag port host sni uuid pass method flow path pbk sid url
+  p=$(jq -r .protocol "$mf"); tag=$(jq -r .tag "$mf")
+  port=$(jq -r .port "$mf"); host=$(jq -r '.host // .sni // ""' "$mf")
+  sni=$(jq -r '.sni // ""' "$mf"); uuid=$(jq -r '.uuid // ""' "$mf")
+  pass=$(jq -r '.pass // ""' "$mf"); method=$(jq -r '.method // ""' "$mf")
+  flow=$(jq -r '.flow // ""' "$mf"); path=$(jq -r '.path // ""' "$mf")
+  pbk=$(jq -r '.pbk // ""' "$mf"); sid=$(jq -r '.sid // ""' "$mf")
+  url=$(build_url "$mf")
+
+  local BRIGHT= LIGHT= VAL= OFF=
+  if [[ -t 1 ]]; then
+    BRIGHT=$'\033[92m'; LIGHT=$'\033[32m'; VAL=$'\033[91m'; OFF=$'\033[0m'
+  fi
+  local name bar='' i
+  case $p in
+    reality) name='VLESS-REALITY' ;;
+    hy2)     name='Hysteria2' ;;
+    ss)      name='Shadowsocks 2022' ;;
+    tuic)    name='TUIC v5' ;;
+    trojan)  name='Trojan' ;;
+    vmess)   name='VMess + WS + TLS' ;;
+    *)       name=$p ;;
+  esac
+  for ((i=0; i<62; i++)); do bar+='-'; done
+
+  printf '%s%s%s\n' "$BRIGHT" "$bar" "$OFF"
+  printf '%s  配置详情 · %s%s\n' "$BRIGHT" "$tag" "$OFF"
+  printf '%s%s%s\n' "$BRIGHT" "$bar" "$OFF"
+  card_line "$LIGHT" "$VAL" "$OFF" '协议(protocol)' "$name"
+  card_line "$LIGHT" "$VAL" "$OFF" '地址(address)' "$host"
+  card_line "$LIGHT" "$VAL" "$OFF" '端口(port)' "$port"
+  if [[ -n $uuid ]];   then card_line "$LIGHT" "$VAL" "$OFF" '用户ID(id)' "$uuid"; fi
+  if [[ -n $pass ]];   then card_line "$LIGHT" "$VAL" "$OFF" '密码(pass)' "$pass"; fi
+  if [[ -n $method ]]; then card_line "$LIGHT" "$VAL" "$OFF" '加密方式(method)' "$method"; fi
+  if [[ -n $flow ]];   then card_line "$LIGHT" "$VAL" "$OFF" '流控(flow)' "$flow"; fi
+  if [[ -n $path ]];   then card_line "$LIGHT" "$VAL" "$OFF" '路径(path)' "$path"; fi
+  case $p in
+    reality)
+      card_line "$LIGHT" "$VAL" "$OFF" '传输协议(network)' tcp
+      card_line "$LIGHT" "$VAL" "$OFF" '传输层安全(TLS)' reality
+      card_line "$LIGHT" "$VAL" "$OFF" 'SNI(serverName)' "$sni"
+      card_line "$LIGHT" "$VAL" "$OFF" '指纹(Fingerprint)' chrome
+      card_line "$LIGHT" "$VAL" "$OFF" '公钥(PublicKey)' "$pbk"
+      card_line "$LIGHT" "$VAL" "$OFF" '短ID(ShortID)' "$sid"
+      ;;
+    vmess)
+      card_line "$LIGHT" "$VAL" "$OFF" '传输协议(network)' ws
+      card_line "$LIGHT" "$VAL" "$OFF" '传输层安全(TLS)' tls
+      card_line "$LIGHT" "$VAL" "$OFF" 'SNI(serverName)' "$sni"
+      ;;
+    hy2|tuic|trojan)
+      card_line "$LIGHT" "$VAL" "$OFF" '传输层安全(TLS)' tls
+      card_line "$LIGHT" "$VAL" "$OFF" 'SNI(serverName)' "$sni"
+      ;;
+  esac
+  card_line "$LIGHT" "$VAL" "$OFF" '链接(URL)' "$url"
+  printf '%s%s%s\n' "$BRIGHT" "$bar" "$OFF"
+}
+cmd_card() {
+  local mf; mf=$(pick_meta "${1:-}")
+  show_config_card "$mf"
+}
+
+# ---------- info / url / qr ----------
+cmd_info() {
+  local mf; mf=$(pick_meta "${1:-}")
+  # 交互式终端显示详情卡；管道/Web 捕获时保持 JSON，供程序解析。
+  if [[ -t 1 ]]; then show_config_card "$mf"; else jq . "$mf"; fi
+}
+
+cmd_url() {
+  local mf; mf=$(pick_meta "${1:-}")
+  printf '%s\n' "$(build_url "$mf")"
+}
+
+cmd_qr() {
+  local mf; mf=$(pick_meta "${1:-}")
+  local u; u=$(build_url "$mf")
+  if have_cmd qrencode; then
+    printf '%s' "$u" | qrencode -t ANSIUTF8
+  else
+    warn "未安装 qrencode，仅输出链接"
+  fi
+  printf '%s\n' "$u"
+}
+
+# ---------- del ----------
+cmd_del() {
+  local key=${1:-}
+  [[ -n $key ]] || die "用法：sb del <name> [--force]"
+  local mf; mf=$(pick_meta "$key")
+  local tag; tag=$(jq -r .tag "$mf")
+  confirm "确认删除配置 '$tag'？此操作会先备份，可用 rollback 恢复" || { log "已取消"; return 0; }
+  with_transaction "del $tag" bash -c 'rm -f "$1" "$2"' _ "$MDIR/$tag.json" "$INDIR/$tag.json"
+}
+
+# ---------- 备份 / 回滚 ----------
+cmd_backup()  { ok "备份 ID：$(backup_create manual)"; }
+cmd_backups() { backup_list; }
+cmd_rollback(){
+  local id=${1:-}
+  if [[ -z $id && $FORCE -eq 0 ]]; then
+    backup_list
+    printf '输入备份 ID（回车用最近一次）: ' >&2
+    read -r id || true
+  fi
+  confirm "确认回滚到 '${id:-最近备份}'？当前配置将被覆盖" || { log "已取消"; return 0; }
+  rollback "$id"
+}
+
+# ---------- 服务 ----------
+cmd_log()    { journalctl -u "$SERVICE" -f -n 100 --no-pager; }
+cmd_status() { service_status; }
+cmd_start()  { service_start; ok "已启动"; }
+cmd_stop()   { service_stop; ok "已停止"; }
+cmd_restart(){ validate_config || die "配置校验失败，未重启"; service_restart || die "服务重启失败"; ok "已重启"; }
+cmd_check()  { validate_config && ok "配置校验通过" || die "配置校验失败"; }
+
+# 非 follow 的日志读取：供 Web 面板调用，避免 journalctl -f 永久阻塞
+cmd_logs() {
+  local n=${1:-100}
+  [[ $n =~ ^[0-9]+$ ]] && ((n>=1 && n<=1000)) || n=100
+  journalctl -u "$SERVICE" -n "$n" --no-pager 2>/dev/null \
+    || tail -n "$n" "$LDIR/sing-box.log" 2>/dev/null \
+    || true
+}
+
+cmd_bbr() {
+  confirm "确认启用 BBR（修改 /etc/sysctl.conf 并立即生效）？" || return 0
+  grep -q '^net.core.default_qdisc=fq' /etc/sysctl.conf || echo 'net.core.default_qdisc=fq' >> /etc/sysctl.conf
+  grep -q '^net.ipv4.tcp_congestion_control=bbr' /etc/sysctl.conf || echo 'net.ipv4.tcp_congestion_control=bbr' >> /etc/sysctl.conf
+  sysctl -p >/dev/null 2>&1 || warn "sysctl -p 未完全生效"
+  sysctl net.ipv4.tcp_congestion_control
+}
+
+cmd_uninstall() {
+  printf '\n*** 警告：将删除 sing-box 全部配置、证书、备份与二进制 ***\n' >&2
+  confirm "确认卸载？" || { log "已取消"; return 0; }
+  local ans; printf '请输入 DELETE 以继续: ' >&2; read -r ans || return 1
+  [[ $ans == DELETE ]] || die "确认串不匹配，已取消"
+  # 同时停止并移除 Web 面板服务，避免残留开机自启指向已删除的 server.py
+  local WEBUNIT=/etc/systemd/system/sb-web.service
+  systemctl disable --now "$SERVICE" sb-web.service >/dev/null 2>&1 || true
+  rm -f "$UNIT" "$WEBUNIT"
+  systemctl daemon-reload
+  rm -f /var/log/sb-web-audit.log
+  for n in $(seq 1 29); do rm -f "/usr/local/bin/$n"; done
+  rm -rf "$SBDIR" /usr/local/bin/sb
+  ok "已卸载"
+}
+
+cmd_update() {
+  [[ -x $SBDIR/install.sh ]] || die "找不到安装器"
+  bash "$SBDIR/install.sh" --update
+}
+
+cmd_web() {
+  local sub=${1:-start}
+  [[ -f $SBDIR/web/server.py ]] || die "Web 面板未安装"
+  have_cmd python3 || die "缺少 python3"
+  case $sub in
+    setup)  python3 "$SBDIR/web/setup.py" ;;
+    start)  python3 "$SBDIR/web/server.py" ;;
+    *) die "用法：sb web [setup|start]" ;;
+  esac
+}
+
+# ---------- help ----------
+cmd_help() {
+  # 双色菜单：标题亮绿(92)、正文浅绿(32)；仅交互式终端上色，
+  # 管道/测试/Web 捕获时输出纯文本，避免 ANSI 码污染。
+  local BRIGHT= LIGHT= RESET=
+  if [[ -t 1 ]]; then
+    BRIGHT=$'\033[92m'; LIGHT=$'\033[32m'; RESET=$'\033[0m'
+  fi
+  local text line
+  text=$(cat <<EOF
+sb v$VERSION  (安全优先的 sing-box 管理 CLI)
+
+用法：
+  sb add reality [port|auto] [uuid|auto] [sni]
+  sb add hy2     [port|auto] [password|auto] [host]
+  sb add ss      [port|auto] [auto|base64密钥] [2022-blake3-aes-128-gcm|...-256-gcm]
+  sb add tuic    [port|auto] [uuid|auto] [host]
+  sb add trojan  [port|auto] [password|auto] [host]
+  sb add vmess   [port|auto] [uuid|auto] [host] [/path]
+
+  sb info [name]              查看元数据 JSON（name 可为 tag/协议/端口）
+  sb card [name]              详情卡：字段对齐 + 高亮（交互终端）
+  sb url  [name]              仅输出客户端链接（供脚本/二维码使用）
+  sb qr   [name]              二维码（需 qrencode）
+  sb change <name> <opt> <值|auto>   修改 port/id/pass/host/path/method（port 会同步重命名 tag/文件）
+  sb del <name>               删除（需确认；先备份）
+  sb backup | backups | rollback [id]  备份 / 列表 / 回滚
+
+  sb status | log | logs [行数] | check | start | stop | restart
+  sb gen <协议> [参数...]       只输出生成的 JSON，不落盘、不重启
+  sb bin <子命令> [参数...]     白名单透传原生命令（禁止 run）
+  sb bbr                      启用 BBR（需确认）
+  sb update                   更新核心与脚本
+  sb web setup                初始化 Web 面板密码
+  sb web start                启动 Web 面板（127.0.0.1:8090）
+  sb uninstall                卸载（需输入 DELETE）
+
+数字快捷键（直接敲数字即可，如「3」或「3 19443 auto」；加 sb 前缀也可）：
+   1) add reality     添加 Reality 入站（VLESS + Reality）
+   2) add hy2         添加 Hysteria2 入站（UDP 加速）
+   3) add ss          添加 Shadowsocks 2022 入站
+   4) add tuic        添加 TUIC v5 入站
+   5) add trojan      添加 Trojan 入站
+   6) add vmess       添加 VMess + WS + TLS 入站
+   7) info            查看配置详情（元数据）
+   8) url             输出客户端分享链接
+   9) qr              生成终端二维码（需 qrencode）
+  10) change          修改配置参数（port 会同步重命名 tag/文件名）
+  11) del             删除配置（先备份，需确认）
+  12) backup          立即创建配置备份
+  13) backups         列出所有备份
+  14) rollback        回滚到指定备份
+  15) status          查看服务运行状态
+  16) log             实时跟踪服务日志（Ctrl-C 退出）
+  17) logs            查看最近 N 行日志（不阻塞）
+  18) check           校验配置文件
+  19) start           启动服务
+  20) stop            停止服务
+  21) restart         重启服务（先校验）
+  22) bbr             启用 BBR 拥塞控制
+  23) update          更新核心与脚本
+  24) web setup       初始化 Web 面板密码
+  25) web start       启动 Web 面板（127.0.0.1:8090）
+  26) uninstall       卸载 sing-box（需输入 DELETE）
+  27) help            显示本帮助菜单
+  28) gen             干跑生成 JSON，不落盘、不重启
+  29) bin             白名单透传 sing-box 原生命令
+
+安全约定：
+  --force  跳过确认（自动化场景慎用）
+  所有变更先备份 -> sing-box check 通过 -> 才重启；失败自动回滚
+  自签证书需客户端开启 insecure / skip-cert-verify
+EOF
+)
+  if [[ -z $RESET ]]; then printf '%s\n' "$text"; return; fi
+  while IFS= read -r line; do
+    case $line in
+      "sb v"*|"用法："*|"安全约定："*|"数字快捷键"*)
+        printf '%s%s%s\n' "$BRIGHT" "$line" "$RESET" ;;
+      "") printf '\n' ;;
+      *)  printf '%s%s%s\n' "$LIGHT" "$line" "$RESET" ;;
+    esac
+  done <<< "$text"
+}
+
+dispatch() {
+  case ${1:-} in
+    h|help|--help|-h) cmd_help ;;
+    v|version) printf 'sb %s\n' "$VERSION" ;;
+    a|add) shift; cmd_add "$@" ;;
+    g|gen) shift; cmd_gen "$@" ;;
+    bin) shift; cmd_bin "$@" ;;
+    i|info) shift; cmd_info "$@" ;;
+    card) shift; cmd_card "$@" ;;
+    url) shift; cmd_url "$@" ;;
+    qr) shift; cmd_qr "$@" ;;
+    c|change) shift; cmd_change "$@" ;;
+    d|del) shift; cmd_del "$@" ;;
+    backup) cmd_backup ;;
+    backups) cmd_backups ;;
+    rollback) shift; cmd_rollback "$@" ;;
+    log) cmd_log ;;
+    logs) shift; cmd_logs "$@" ;;
+    s|status) cmd_status ;;
+    start|stop|restart) "cmd_$1" ;;
+    check|t|test) cmd_check ;;
+    bbr) cmd_bbr ;;
+    u|update) cmd_update ;;
+    web) shift; cmd_web "$@" ;;
+    un|uninstall) cmd_uninstall ;;
+    *) printf '未知命令：%s\n\n' "${1:-}" >&2; cmd_help; return 1 ;;
+  esac
+}
+
+if (( NO_ARGS == 1 )) && [[ -t 0 ]]; then
+  interactive_menu
+  exit 0
+fi
+dispatch "$cmd" "$@"

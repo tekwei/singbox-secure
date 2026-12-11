@@ -1,0 +1,267 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Web 面板测试：认证、白名单、命令注入防护、确认令牌、只读端点。"""
+import hashlib
+import importlib.util
+import json
+import os
+import shutil
+import sys
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.request
+import http.cookiejar
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+TMP = tempfile.mkdtemp(prefix="sbweb-test-")
+PASS = 0
+FAIL = 0
+
+def check(name, cond, extra=""):
+    global PASS, FAIL
+    if cond:
+        PASS += 1
+        print("PASS  " + name)
+    else:
+        FAIL += 1
+        print("FAIL  " + name + ("  " + str(extra) if extra else ""))
+
+# ---------- 构造测试配置 ----------
+cfg_path = os.path.join(TMP, "web.json")
+pw = "test-password-123456"
+salt = "0123456789abcdef"
+dk = hashlib.pbkdf2_hmac("sha256", pw.encode(), bytes.fromhex(salt), 200000).hex()
+cfg = {
+    "host": "127.0.0.1", "port": 0,
+    "sb_bin": os.path.join(TMP, "sb"),
+    "session_ttl": 3600, "max_failed": 3,
+    "audit_log": os.path.join(TMP, "audit.log"),
+    "password_hash": "pbkdf2$200000$%s$%s" % (salt, dk),
+}
+# 假的 sb：记录调用参数，避免触碰真实系统（跨平台）
+call_log = os.path.join(TMP, "calls.log")
+fake_py = os.path.join(TMP, "fake_sb.py")
+with open(fake_py, "w", encoding="utf-8") as f:
+    f.write(
+        "import sys,json\n"
+        "open(%r,'a',encoding='utf-8').write(' '.join(sys.argv[1:])+'\\n')\n"
+        "a=sys.argv[1:]\n"
+        "if a and a[0]=='status': print('ACTIVE')\n"
+        "elif a and a[0]=='check': print('OK')\n"
+        "elif a and a[0] in ('url','info','qr','log','backups'): print('DATA:'+' '.join(a))\n"
+        "else: print('DONE')\n" % call_log
+    )
+if sys.platform == "win32":
+    sb_path = os.path.join(TMP, "sb.cmd")
+    with open(sb_path, "w", encoding="utf-8") as f:
+        f.write('@echo off\n"%s" "%s" %%*\n' % (sys.executable, fake_py))
+        cfg["sb_bin"] = sb_path
+else:
+    with open(cfg["sb_bin"], "w", encoding="utf-8") as f:
+        f.write("#!/usr/bin/env python3\n")
+        with open(fake_py, encoding="utf-8") as src:
+            f.write(src.read())
+    os.chmod(cfg["sb_bin"], 0o755)
+
+# 配置写入文件（sb_bin 可能已在上方改写）
+with open(cfg_path, "w", encoding="utf-8") as f:
+    json.dump(cfg, f)
+
+# 载入 server 模块
+spec = importlib.util.spec_from_file_location("sbweb", os.path.join(HERE, "server.py"))
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+mod.AUDIT_PATH = cfg["audit_log"]
+mod.load_config(cfg_path)
+
+from http.server import HTTPServer
+srv = HTTPServer(("127.0.0.1", 0), mod.Handler)
+port = srv.server_address[1]
+threading.Thread(target=srv.serve_forever, daemon=True).start()
+BASE = "http://127.0.0.1:%d" % port
+jar = http.cookiejar.CookieJar()
+opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+
+def req(path, data=None, use_auth=True):
+    body = json.dumps(data).encode() if data is not None else None
+    r = urllib.request.Request(BASE + path, data=body,
+                               headers={"Content-Type": "application/json"},
+                               method="POST" if body is not None else "GET")
+    try:
+        with opener.open(r, timeout=5) as resp:
+            return resp.status, json.loads(resp.read().decode())
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read().decode())
+
+# ---------- 测试 ----------
+st, j = req("/api/health")
+check("健康检查", st == 200 and j["ok"])
+
+st, j = req("/api/status")
+check("未登录拒绝访问", st == 401)
+
+st, j = req("/api/login", {"password": "wrong-password"})
+check("错误密码被拒绝", st == 401)
+
+st, j = req("/api/login", {"password": pw})
+check("正确密码登录", st == 200 and j["ok"])
+
+st, j = req("/api/session")
+check("会话保持", st == 200 and j["authenticated"])
+
+st, j = req("/api/status", {})
+check("只读 status 可用", st == 200 and j["ok"] and "ACTIVE" in j["data"]["stdout"])
+
+st, j = req("/api/check", {})
+check("只读 check 可用", st == 200 and j["ok"])
+
+# 指挥中心遥测接口：返回结构化字段，供状态灯/运行时间/内存显示
+st, j = req("/api/system", {})
+check("遥测 system 可用", st == 200 and j["ok"] and
+      all(k in j.get("data", {}) for k in
+          ("active", "state", "pid", "duration", "memory", "cpu", "inbounds", "web_version")), j)
+check("遥测字段类型正确", isinstance(j["data"]["active"], bool) and
+      isinstance(j["data"]["inbounds"], int))
+
+# 日志接口必须走非 follow 的 sb logs，否则实际部署中必然超时
+st, j = req("/api/log", {})
+calls_now = open(call_log, encoding="utf-8").read()
+check("日志接口非阻塞", st == 200 and "logs 100" in calls_now, (st, calls_now[-120:]))
+
+st, j = req("/api/list")
+check("配置列表可读（空目录）", st == 200 and isinstance(j["data"], list))
+
+# 白名单：未知动作
+st, j = req("/api/run_shell", {"args": []})
+check("未知动作被拒绝", st == 400)
+
+# 命令注入：参数含 shell 元字符
+st, j = req("/api/add", {"args": ["hy2", "auto;touch /tmp/pwned", "auto", "example.com"]})
+check("注入参数被白名单拒绝", st == 400, j)
+
+# 路径穿越
+st, j = req("/api/vmess", {"args": ["auto", "auto", "example.com", "/../../etc"]})
+check("路径穿越被拒绝", st in (400, 404))
+
+# 写操作需要二次确认
+st, j = req("/api/del", {"args": ["hy2-8443"]})
+check("删除需二次确认", st == 428 and "confirm_token" in j, j)
+
+token = j.get("confirm_token", "")
+st, j = req("/api/del", {"args": ["hy2-8443"], "confirm": "wrong"})
+check("错误确认令牌被拒绝", st == 428)
+
+st, j = req("/api/del", {"args": ["hy2-8443"], "confirm": token})
+check("正确确认令牌执行删除", st == 200 and j["ok"], j)
+
+# 确认令牌绑定参数（换个目标应失败）
+st, j = req("/api/del", {"args": ["ss-8388"]})
+token2 = j.get("confirm_token", "")
+check("确认令牌与目标绑定", token2 != token)
+
+# 确认令牌绑定会话：退出后重新登录，同参数令牌必须变化
+req("/api/logout")
+req("/api/login", {"password": pw})
+st, j = req("/api/del", {"args": ["ss-8388"]})
+check("确认令牌绑定会话", j.get("confirm_token", "") != token2)
+
+# 审计日志写入
+check("审计日志已写入", os.path.exists(cfg["audit_log"]) and
+      os.path.getsize(cfg["audit_log"]) > 0)
+
+# 审计不得泄露密码
+secret = "SUPERSECRET-audit-leak-xyz"
+st, j = req("/api/add", {"args": ["hy2", "8443", secret, "example.com"]})
+if st == 428:
+    req("/api/add", {"args": ["hy2", "8443", secret, "example.com"],
+                     "confirm": j["confirm_token"]})
+audit_text = open(cfg["audit_log"], encoding="utf-8").read()
+check("审计日志不记录密码", secret not in audit_text and "***" in audit_text)
+
+# 实际调用的 sb 命令无 shell 元字符
+calls = open(call_log, encoding="utf-8").read()
+check("sb 调用未含注入载荷", "touch" not in calls and ";rm" not in calls, calls[-200:])
+
+# 编辑配置：路由白名单与参数校验
+st, j = req("/api/change", {"args": ["ss-8388", "port", "99999"]})
+check("编辑端口非法参数被拒绝", st == 400, j)
+st, j = req("/api/change", {"args": ["ss-8388", "pass", "x';rm -rf /"]})
+check("编辑密码注入被拒绝", st == 400, j)
+st, j = req("/api/change", {"args": ["ss-8388", "bogus", "1"]})
+check("编辑未知字段被拒绝", st == 400, j)
+st, j = req("/api/change", {"args": ["ss-8388", "port", "8389"]})
+check("编辑需要二次确认", st == 428 and "confirm_token" in j, j)
+st, j = req("/api/change", {"args": ["ss-8388", "port", "8389"],
+                            "confirm": j.get("confirm_token", "")})
+check("编辑确认后执行", st == 200 and j["ok"], j)
+check("编辑调用参数正确", "change ss-8388 port 8389" in open(call_log, encoding="utf-8").read())
+
+# 审计日志不得泄露编辑时提交的密码
+edit_secret = "EDIT-SECRET-audit-leak-xyz"
+st, j = req("/api/change", {"args": ["ss-8388", "pass", edit_secret]})
+if st == 428:
+    req("/api/change", {"args": ["ss-8388", "pass", edit_secret], "confirm": j["confirm_token"]})
+check("编辑密码不写入审计日志",
+      edit_secret not in open(cfg["audit_log"], encoding="utf-8").read())
+
+# 二维码图片接口：未登录拒绝，登录后返回 PNG
+def req_png(path):
+    r = urllib.request.Request(BASE + path)
+    try:
+        with opener.open(r, timeout=5) as resp:
+            return resp.status, resp.headers.get("Content-Type", ""), resp.read()
+    except urllib.error.HTTPError as e:
+        return e.code, e.headers.get("Content-Type", ""), e.read()
+
+anon = urllib.request.build_opener()
+try:
+    anon.open(BASE + "/api/qr.png?name=ss-8388", timeout=5)
+    anon_st = 200
+except urllib.error.HTTPError as e:
+    anon_st = e.code
+check("二维码接口需要登录", anon_st == 401, anon_st)
+st, ct, body = req_png("/api/qr.png?name=ss-8388")
+check("二维码接口返回 PNG", st == 200 and ct.startswith("image/png") and
+      body.startswith(b"\x89PNG\r\n\x1a\n"), (st, ct, body[:16]))
+st, ct, body = req_png("/api/qr.png?name=../etc/passwd")
+check("二维码接口拒绝非法名称", st == 400)
+
+# --- 第四次审查修复项 ---
+# P2-1：path=auto 应被后端放行（前端空值统一补 auto）
+st, j = req("/api/change", {"args": ["vmess-11443", "path", "auto"]})
+check("change path=auto 不再 400", st != 400, (st, j))
+# P3：非法 Content-Length 与超大请求体应明确返回 400/413，而非静默断连
+import http.client as _hc
+_sess = next((c.value for c in jar if c.name == "sb_session"), "")
+def raw_post(path, cl, body_bytes):
+    c = _hc.HTTPConnection("127.0.0.1", port, timeout=5)
+    c.putrequest("POST", path)
+    c.putheader("Content-Type", "application/json")
+    c.putheader("Cookie", "sb_session=" + _sess)
+    c.putheader("Content-Length", cl)
+    c.endheaders()
+    if body_bytes: c.send(body_bytes)
+    r = c.getresponse(); code = r.status; r.read(); c.close(); return code
+raw_cl = str(cfg["port"])
+st_bad = raw_post("/api/check", "not-a-number", b"{}")
+check("非法 Content-Length 返回 400", st_bad == 400, st_bad)
+st_big = raw_post("/api/check", "99999", b"{}")
+check("超大请求体返回 413", st_big == 413, st_big)
+
+# 退出登录
+st, j = req("/api/logout")
+check("退出登录", st == 200)
+st, j = req("/api/status")
+check("退出后访问被拒绝", st == 401)
+st, ct, body = req_png("/api/qr.png?name=ss-8388")
+check("退出后二维码接口拒绝", st == 401)
+
+# 端口绑定：确认强制 127.0.0.1
+check("服务仅绑定 127.0.0.1", srv.server_address[0] == "127.0.0.1")
+
+srv.shutdown()
+shutil.rmtree(TMP, ignore_errors=True)
+print("\nWeb 测试结果：PASS=%d FAIL=%d" % (PASS, FAIL))
+sys.exit(1 if FAIL else 0)

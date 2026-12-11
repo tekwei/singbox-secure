@@ -1,0 +1,17 @@
+[Unit]
+Description=sb-web 安全管理面板
+After=network-online.target sing-box.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+# web.json 为 600 root:root，且面板调用的 sb 需要 root，因此以 root 运行。
+# 面板需要写 /etc/sing-box 下的配置、元数据与备份，故不能启用 ProtectSystem/ReadOnlyPaths。
+ExecStart=/usr/bin/python3 /etc/sing-box/web/server.py -c /etc/sing-box/web.json
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

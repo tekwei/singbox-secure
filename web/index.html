@@ -1,0 +1,777 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SING-BOX // 指挥中心</title>
+<style>
+/* ============================================================
+   指挥中心 · 设计令牌
+   ============================================================ */
+:root{
+  color-scheme:dark;
+  --bg:#05090f;
+  --bg-2:#080e17;
+  --panel:#0a121d;
+  --panel-2:#0d1724;
+  --panel-3:#112032;
+  --line:#1a2a3b;
+  --line-2:#274158;
+  --text:#e6f2ff;
+  --muted:#8fa8c2;
+  --faint:#5b7590;
+  --cyan:#20dcff;
+  --cyan-2:#7aeaff;
+  --cyan-dim:rgba(32,220,255,.13);
+  --green:#25f5ad;
+  --amber:#ffc24a;
+  --red:#ff4d6a;
+  --on:#06131a;
+  --scan:rgba(0,0,0,.16);
+  --grid-line:rgba(32,220,255,.038);
+  --glow:0 0 24px rgba(32,220,255,.16);
+  --shadow:0 24px 60px -30px rgba(0,0,0,.9);
+  --mono:ui-monospace,"Cascadia Code","JetBrains Mono","SF Mono",Consolas,monospace;
+  --sans:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+}
+:root[data-theme="day"]{
+  color-scheme:light;
+  --bg:#eaf1f7;
+  --bg-2:#f2f7fb;
+  --panel:#ffffff;
+  --panel-2:#f7fafd;
+  --panel-3:#eef4f9;
+  --line:#c8d8e6;
+  --line-2:#a8c1d6;
+  --text:#102436;
+  --muted:#3d5871;
+  --faint:#546d85;
+  --cyan:#006b87;
+  --cyan-2:#005e78;
+  --cyan-dim:rgba(0,126,158,.10);
+  --green:#008a60;
+  --amber:#9a6200;
+  --red:#c42445;
+  --on:#ffffff;
+  --scan:rgba(255,255,255,.20);
+  --grid-line:rgba(0,90,130,.055);
+  --glow:0 0 20px rgba(0,126,158,.12);
+  --shadow:0 18px 50px -30px rgba(20,50,80,.45);
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{
+  margin:0;min-height:100vh;color:var(--text);font:13px/1.55 var(--sans);
+  background-color:var(--bg);
+  background-image:
+    radial-gradient(ellipse 70% 45% at 50% -12%,var(--cyan-dim),transparent 70%),
+    linear-gradient(var(--grid-line) 1px,transparent 1px),
+    linear-gradient(90deg,var(--grid-line) 1px,transparent 1px);
+  background-size:auto,38px 38px,38px 38px;
+  -webkit-font-smoothing:antialiased;overflow-x:hidden;
+}
+body::after{
+  content:"";position:fixed;inset:0;z-index:60;pointer-events:none;
+  background:repeating-linear-gradient(0deg,transparent 0 3px,var(--scan) 3px 4px);
+  opacity:.5;mix-blend-mode:overlay;
+}
+button,input,select{font:inherit}
+::selection{background:var(--cyan-dim);color:var(--text)}
+::-webkit-scrollbar{width:9px;height:9px}
+::-webkit-scrollbar-track{background:var(--bg-2)}
+::-webkit-scrollbar-thumb{background:var(--line-2);border-radius:6px}
+
+/* ============================================================
+   登录 · 终端接入
+   ============================================================ */
+#login{min-height:100vh;display:grid;place-items:center;padding:24px;position:relative;z-index:1}
+#login.hide,.app.hide{display:none}
+.login-card{width:min(440px,100%);position:relative;background:linear-gradient(155deg,var(--panel-2),var(--panel));border:1px solid var(--line-2);box-shadow:var(--shadow);padding:34px 32px 28px;animation:boot .55s var(--ease) both}
+.login-card::before,.login-card::after{content:"";position:absolute;width:22px;height:22px;pointer-events:none}
+.login-card::before{top:-1px;left:-1px;border-top:2px solid var(--cyan);border-left:2px solid var(--cyan)}
+.login-card::after{bottom:-1px;right:-1px;border-bottom:2px solid var(--cyan);border-right:2px solid var(--cyan)}
+.login-tag{font:10px var(--mono);letter-spacing:.24em;color:var(--cyan);margin-bottom:14px;display:flex;align-items:center;gap:8px}
+.login-tag::before{content:"";width:18px;height:1px;background:var(--cyan)}
+.login-card h1{margin:0;font:700 25px/1.15 var(--mono);letter-spacing:.04em}
+.login-card h1 span{color:var(--cyan)}
+.login-sub{margin:9px 0 26px;color:var(--muted);font-size:12px;letter-spacing:.04em}
+.boot-lines{font:10px/1.7 var(--mono);color:var(--faint);margin-bottom:22px;padding:10px 12px;border-left:2px solid var(--line-2);background:var(--bg-2)}
+.boot-lines b{color:var(--green);font-weight:500}
+.lbl{display:block;margin:0 0 7px;color:var(--muted);font:10px var(--mono);letter-spacing:.14em;text-transform:uppercase}
+input,select{width:100%;padding:11px 13px;border:1px solid var(--line);border-radius:3px;background:var(--bg-2);color:var(--text);font-size:13px;transition:border-color .2s,box-shadow .2s}
+input::placeholder{color:var(--faint)}
+input:focus,select:focus{outline:none;border-color:var(--cyan);box-shadow:0 0 0 3px var(--cyan-dim)}
+.btn{padding:10px 15px;border:1px solid var(--cyan-dim);background:var(--cyan-dim);color:var(--cyan-2);border-radius:3px;cursor:pointer;font:600 12px var(--mono);letter-spacing:.06em;transition:all .2s var(--ease);position:relative;overflow:hidden}
+:root[data-theme="day"] .btn{color:#006b87}
+.btn:hover:not(:disabled){background:var(--cyan);color:var(--on);box-shadow:var(--glow)}
+.btn:active:not(:disabled){transform:translateY(1px)}
+.btn:disabled{opacity:.5;cursor:not-allowed}
+.btn.block{width:100%;margin-top:18px;padding:13px}
+.btn.ghost{background:transparent;border-color:var(--line-2);color:var(--muted)}
+.btn.ghost:hover:not(:disabled){background:var(--panel-3);color:var(--text);border-color:var(--cyan);box-shadow:none}
+.btn.danger{background:transparent;border-color:color-mix(in srgb,var(--red) 45%,var(--line));color:var(--red)}
+.btn.danger:hover:not(:disabled){background:color-mix(in srgb,var(--red) 14%,transparent);box-shadow:none}
+.secure-note{margin-top:20px;padding-top:14px;border-top:1px solid var(--line);display:flex;gap:8px;align-items:center;color:var(--faint);font:10px var(--mono);letter-spacing:.06em}
+.led{width:6px;height:6px;border-radius:50%;background:var(--green);box-shadow:0 0 8px var(--green);flex:none;animation:pulse 2.4s infinite}
+
+/* ============================================================
+   顶栏
+   ============================================================ */
+.topbar{height:58px;display:flex;align-items:center;justify-content:space-between;gap:16px;padding:0 26px;border-bottom:1px solid var(--line);background:color-mix(in srgb,var(--bg-2) 88%,transparent);backdrop-filter:blur(10px);position:sticky;top:0;z-index:20}
+.tb-left,.tb-right,.tb-center{display:flex;align-items:center;gap:12px}
+.tb-logo{font:700 15px var(--mono);letter-spacing:.16em;color:var(--text)}
+.tb-logo i{font-style:normal;color:var(--cyan);margin-right:8px;text-shadow:0 0 12px var(--cyan)}
+.tb-sep{color:var(--line-2);font:12px var(--mono)}
+.tb-sub{font:10px var(--mono);letter-spacing:.2em;color:var(--faint)}
+.tb-center{font:11px var(--mono);color:var(--muted);letter-spacing:.08em}
+.tb-center b{color:var(--cyan-2);font-weight:600;font-size:13px}
+.tb-center .date{color:var(--faint)}
+.chip{display:inline-flex;align-items:center;gap:7px;padding:5px 10px;border:1px solid var(--line-2);border-radius:2px;font:10px var(--mono);letter-spacing:.08em;color:var(--muted);white-space:nowrap}
+.chip.ok{color:var(--green);border-color:color-mix(in srgb,var(--green) 40%,transparent);background:color-mix(in srgb,var(--green) 8%,transparent)}
+.chip.bad{color:var(--red);border-color:color-mix(in srgb,var(--red) 40%,transparent);background:color-mix(in srgb,var(--red) 8%,transparent)}
+
+/* ============================================================
+   外壳 / 侧栏
+   ============================================================ */
+.shell{display:grid;grid-template-columns:212px minmax(0,1fr);min-height:calc(100vh - 58px)}
+.sidebar{border-right:1px solid var(--line);background:color-mix(in srgb,var(--bg-2) 70%,transparent);padding:22px 12px 16px;display:flex;flex-direction:column;position:sticky;top:58px;height:calc(100vh - 58px)}
+.side-tag{font:9px var(--mono);letter-spacing:.2em;color:var(--faint);padding:0 10px;margin-bottom:12px}
+.nav{display:flex;flex-direction:column;gap:3px}
+.nav a{display:grid;grid-template-columns:28px 1fr;grid-template-rows:auto auto;column-gap:8px;padding:9px 10px;border:1px solid transparent;border-radius:3px;text-decoration:none;transition:all .18s;position:relative}
+.nav a i{grid-row:1/3;align-self:center;font:11px var(--mono);font-style:normal;color:var(--faint);width:26px;height:26px;display:grid;place-items:center;border:1px solid var(--line);border-radius:2px}
+.nav a span{font-size:12px;color:var(--muted);line-height:1.3}
+.nav a em{font:9px var(--mono);font-style:normal;color:var(--faint);letter-spacing:.12em;line-height:1.3}
+.nav a:hover{background:var(--panel);border-color:var(--line)}
+.nav a.on{background:var(--cyan-dim);border-color:color-mix(in srgb,var(--cyan) 32%,transparent)}
+.nav a.on::before{content:"";position:absolute;left:-1px;top:8px;bottom:8px;width:2px;background:var(--cyan);box-shadow:0 0 10px var(--cyan)}
+.nav a.on span{color:var(--text);font-weight:600}
+.nav a.on i{color:var(--cyan);border-color:color-mix(in srgb,var(--cyan) 45%,transparent)}
+.side-foot{margin-top:auto;padding:14px 10px 0;border-top:1px solid var(--line)}
+.side-foot .secure-note{margin:0;padding-top:12px;flex-wrap:wrap;line-height:1.6}
+.theme-row{display:flex;align-items:center;justify-content:space-between;color:var(--faint);font:10px var(--mono);letter-spacing:.1em;margin-bottom:10px}
+.theme-toggle{display:flex;border:1px solid var(--line);border-radius:3px;overflow:hidden}
+.theme-toggle button{border:0;background:transparent;color:var(--faint);padding:4px 8px;cursor:pointer;font:10px var(--mono)}
+.theme-toggle button+button{border-left:1px solid var(--line)}
+.theme-toggle button.on{background:var(--cyan-dim);color:var(--cyan)}
+
+/* ============================================================
+   主区 / Hero
+   ============================================================ */
+.main{min-width:0;padding:0 28px 50px;max-width:1500px;width:100%}
+.hero{display:flex;align-items:center;justify-content:space-between;gap:20px;padding:28px 0 22px}
+.eyebrow{font:10px var(--mono);letter-spacing:.24em;color:var(--cyan);display:flex;align-items:center;gap:9px;margin-bottom:8px}
+.eyebrow::before{content:"";width:20px;height:1px;background:var(--cyan)}
+.hero h1{margin:0;font:700 30px/1.1 var(--mono);letter-spacing:.02em}
+.hero h1 .cur{color:var(--cyan);animation:blink 1.1s steps(1) infinite}
+.hero p{margin:8px 0 0;color:var(--muted);font-size:12px;letter-spacing:.03em}
+.radar{width:104px;height:104px;border-radius:50%;border:1px solid var(--line-2);position:relative;overflow:hidden;flex:none;background:radial-gradient(circle,var(--cyan-dim) 0 32%,transparent 32% 65%,var(--cyan-dim) 65%)}
+.radar::before,.radar::after{content:"";position:absolute;border-radius:50%;border:1px solid var(--line-2);inset:0}
+.radar::before{transform:scale(.66)}.radar::after{transform:scale(.33)}
+.radar-cross{position:absolute;inset:0;background:linear-gradient(90deg,transparent 49.5%,var(--line-2) 49.5% 50.5%,transparent 50.5%),linear-gradient(0deg,transparent 49.5%,var(--line-2) 49.5% 50.5%,transparent 50.5%)}
+.radar-sweep{position:absolute;inset:0;border-radius:50%;background:conic-gradient(from 0deg,transparent 0 300deg,var(--cyan-dim) 350deg,var(--cyan) 360deg);animation:sweep 4.5s linear infinite;opacity:.65}
+.radar-blip{position:absolute;width:5px;height:5px;border-radius:50%;background:var(--green);top:31%;left:63%;box-shadow:0 0 10px var(--green);animation:blink 2.2s infinite}
+
+/* ============================================================
+   遥测卡片
+   ============================================================ */
+.telemetry{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:10px;margin-bottom:20px}
+.metric{position:relative;background:linear-gradient(160deg,var(--panel-2),var(--panel));border:1px solid var(--line);padding:14px 14px 12px;min-height:106px;overflow:hidden;animation:rise .5s var(--ease) both}
+.metric::before{content:"";position:absolute;top:0;left:0;right:0;height:2px;background:linear-gradient(90deg,var(--cyan),transparent)}
+.metric::after{content:"";position:absolute;right:9px;top:9px;width:5px;height:5px;border:1px solid var(--line-2);border-radius:50%}
+.metric.warn::before{background:linear-gradient(90deg,var(--amber),transparent)}
+.metric.bad::before{background:linear-gradient(90deg,var(--red),transparent)}
+.metric-k{font:9px var(--mono);letter-spacing:.16em;color:var(--faint);display:flex;align-items:center;gap:6px}
+.metric-k .led{width:5px;height:5px}
+.metric-v{font:600 21px/1.15 var(--mono);margin:12px 0 4px;letter-spacing:-.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.metric-v.ok{color:var(--green)}.metric-v.bad{color:var(--red)}.metric-v.warn{color:var(--amber)}
+.metric-f{font:10px var(--mono);color:var(--faint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.metric-bar{position:absolute;bottom:0;left:0;height:2px;background:var(--cyan);opacity:.5;transition:width .6s var(--ease)}
+
+/* ============================================================
+   面板
+   ============================================================ */
+.panel{position:relative;background:linear-gradient(160deg,var(--panel-2),var(--panel));border:1px solid var(--line);margin-bottom:18px;box-shadow:var(--shadow);scroll-margin-top:74px;animation:rise .5s var(--ease) both}
+.panel::before,.panel::after{content:"";position:absolute;width:12px;height:12px;pointer-events:none;z-index:2}
+.panel::before{top:-1px;left:-1px;border-top:1px solid var(--cyan);border-left:1px solid var(--cyan)}
+.panel::after{bottom:-1px;right:-1px;border-bottom:1px solid var(--cyan);border-right:1px solid var(--cyan)}
+.panel-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:13px 18px;border-bottom:1px solid var(--line);background:color-mix(in srgb,var(--panel-3) 45%,transparent)}
+.panel-head h2{margin:0;font:600 12px var(--mono);letter-spacing:.1em;display:flex;align-items:center;gap:9px;text-transform:uppercase}
+.panel-head h2 .idx{color:var(--cyan);border:1px solid color-mix(in srgb,var(--cyan) 35%,transparent);padding:2px 5px;font-size:9px}
+.panel-head h2 small{color:var(--faint);font-size:9px;letter-spacing:.06em;font-weight:400}
+.panel-body{padding:18px}
+.split{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);gap:18px}
+.split .panel{min-width:0}
+
+/* ============================================================
+   节点表
+   ============================================================ */
+.tbl-wrap{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:12px;min-width:740px}
+th{text-align:left;padding:9px 14px;color:var(--faint);font:9px var(--mono);letter-spacing:.14em;text-transform:uppercase;border-bottom:1px solid var(--line);font-weight:500;white-space:nowrap}
+td{padding:12px 14px;border-bottom:1px solid var(--line);vertical-align:middle}
+tbody tr{transition:background .16s}
+tbody tr:hover{background:var(--panel-3)}
+tbody tr:last-child td{border-bottom:0}
+code{font:11px var(--mono);color:var(--text);background:var(--panel-3);border:1px solid var(--line);padding:3px 7px;border-radius:2px;white-space:nowrap}
+.port{font:600 13px var(--mono);color:var(--cyan-2)}
+.hostcell{color:var(--muted);font-size:11px;max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--mono)}
+.ops{display:flex;gap:5px;flex-wrap:wrap}
+.ops button{padding:5px 8px;font:10px var(--mono);letter-spacing:.02em}
+.st-dot{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--green);box-shadow:0 0 8px var(--green);margin-right:7px}
+.tag{display:inline-block;padding:2px 7px;border:1px solid var(--line-2);border-radius:2px;font:10px var(--mono);white-space:nowrap;color:var(--muted);background:var(--panel-3)}
+.tag.reality{color:#c08bff;border-color:color-mix(in srgb,#a470ff 40%,transparent)}
+.tag.hy2{color:#59d9ff;border-color:color-mix(in srgb,#20b8ff 40%,transparent)}
+.tag.ss{color:var(--green);border-color:color-mix(in srgb,var(--green) 40%,transparent)}
+.tag.tuic{color:var(--amber);border-color:color-mix(in srgb,var(--amber) 40%,transparent)}
+.tag.trojan{color:var(--red);border-color:color-mix(in srgb,var(--red) 40%,transparent)}
+.tag.vmess{color:#ff8ac4;border-color:color-mix(in srgb,#ff5fb0 40%,transparent)}
+.tag.warn{color:var(--amber);border-color:color-mix(in srgb,var(--amber) 40%,transparent)}
+/* 日间模式：协议标签改用深色调，保证白底可读 */
+:root[data-theme="day"] .tag.reality{color:#6a2fa8;border-color:#c9a8e8}
+:root[data-theme="day"] .tag.hy2{color:#00627f;border-color:#8fc6db}
+:root[data-theme="day"] .tag.vmess{color:#a32163;border-color:#e6a8c8}
+.empty{text-align:center;padding:34px 16px;color:var(--muted)}
+.empty .glyph{width:40px;height:40px;margin:0 auto 12px;border:1px dashed var(--line-2);display:grid;place-items:center;color:var(--cyan);font:19px var(--mono)}
+.empty p{margin:0 0 3px;color:var(--text);font-weight:600;font-size:12px}
+.empty small{color:var(--faint)}
+
+/* ============================================================
+   部署表单
+   ============================================================ */
+.ptabs{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:16px}
+.ptab{padding:7px 10px;border:1px solid var(--line);background:var(--panel-3);color:var(--muted);border-radius:2px;cursor:pointer;font:10px var(--mono);letter-spacing:.04em;transition:all .18s}
+.ptab:hover{color:var(--text);border-color:var(--line-2)}
+.ptab.on{background:var(--cyan-dim);border-color:var(--cyan);color:var(--cyan);box-shadow:var(--glow)}
+.fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(168px,1fr));gap:12px}
+.fields .lbl{margin-bottom:5px}
+.hint{color:var(--faint);font-size:11px;margin-top:14px;padding-left:10px;border-left:2px solid var(--line-2);line-height:1.6}
+.deploy-foot{margin-top:16px;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+
+/* ============================================================
+   事件流
+   ============================================================ */
+.events{font:11px/1.65 var(--mono);max-height:264px;overflow:auto;padding:12px 14px;background:var(--bg);border:1px solid var(--line)}
+.ev{display:flex;gap:9px;padding:3px 0;border-bottom:1px solid color-mix(in srgb,var(--line) 45%,transparent);word-break:break-all}
+.ev:last-child{border-bottom:0}
+.ev time{color:var(--faint);flex:none;font-size:10px}
+.ev span{color:var(--muted)}
+.ev.hi span{color:var(--cyan-2)}
+.ev-empty{color:var(--faint);text-align:center;padding:18px}
+
+/* ============================================================
+   终端
+   ============================================================ */
+.term{background:var(--bg);border:1px solid var(--line)}
+.term-bar{display:flex;align-items:center;gap:8px;padding:7px 12px;background:var(--panel-3);border-bottom:1px solid var(--line);font:9px var(--mono);letter-spacing:.14em;color:var(--faint)}
+.term-bar i{width:6px;height:6px;border-radius:50%;background:var(--cyan);box-shadow:0 0 8px var(--cyan)}
+.term-bar i:nth-child(2){background:var(--amber);box-shadow:none}
+.term-bar i:nth-child(3){background:var(--line-2);box-shadow:none}
+pre{margin:0;padding:14px;white-space:pre-wrap;word-break:break-all;font:11px/1.6 var(--mono);max-height:230px;overflow:auto;color:var(--muted)}
+
+/* ============================================================
+   页脚
+   ============================================================ */
+.foot{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:18px 2px 0;color:var(--faint);font:10px var(--mono);letter-spacing:.06em}
+
+/* ============================================================
+   提示 / 弹窗
+   ============================================================ */
+#toasts{position:fixed;top:70px;right:18px;z-index:70;display:flex;flex-direction:column;gap:8px;pointer-events:none}
+.toast{padding:10px 14px;border:1px solid var(--line-2);border-left:3px solid var(--cyan);background:var(--panel);box-shadow:var(--shadow);font-size:12px;max-width:340px;animation:slidein .3s var(--ease) both}
+.toast.err{border-left-color:var(--red);color:var(--red)}
+.toast.ok{border-left-color:var(--green);color:var(--green)}
+.modal{position:fixed;inset:0;background:rgba(2,6,12,.78);display:none;align-items:center;justify-content:center;z-index:65;padding:20px;backdrop-filter:blur(4px)}
+.modal.on{display:flex}
+.modal .card{width:min(480px,100%);position:relative;background:linear-gradient(155deg,var(--panel-2),var(--panel));border:1px solid var(--line-2);box-shadow:var(--shadow);animation:rise .3s var(--ease) both;max-height:88vh;overflow:auto}
+.modal .card::before{content:"";position:absolute;top:0;left:0;right:0;height:2px;background:linear-gradient(90deg,var(--cyan),transparent)}
+.modal-head{padding:16px 20px;border-bottom:1px solid var(--line);font:600 12px var(--mono);letter-spacing:.1em;color:var(--cyan)}
+.modal-body{padding:20px;color:var(--muted);font-size:12px;line-height:1.7}
+.modal-foot{display:flex;justify-content:flex-end;gap:9px;padding:14px 20px;border-top:1px solid var(--line);background:var(--panel-3)}
+.qr-wrap{display:flex;justify-content:center;padding:14px;background:#fff;border-radius:2px}
+.qr-img{width:min(250px,66vw);height:auto;image-rendering:pixelated}
+.qr-err{display:none;color:var(--red);text-align:center;padding:18px;font-size:12px}
+.edit-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.kv{font:11px var(--mono);color:var(--text);background:var(--bg);border:1px solid var(--line);padding:2px 6px;border-radius:2px}
+.kv-label{font:10px var(--mono);letter-spacing:.14em;color:var(--cyan);margin-bottom:8px;text-transform:uppercase}
+.text-view{margin:0;padding:12px;background:var(--bg);border:1px solid var(--line);border-radius:2px;color:var(--text);font:11px/1.7 var(--mono);white-space:pre-wrap;word-break:break-all;max-height:46vh;overflow:auto;user-select:all}
+.busy{color:var(--muted);font:11px var(--mono);padding:8px 0}
+
+/* ============================================================
+   动画
+   ============================================================ */
+@keyframes sweep{to{transform:rotate(360deg)}}
+@keyframes blink{0%,60%{opacity:1}61%,100%{opacity:.25}}
+@keyframes pulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.45;transform:scale(.8)}}
+@keyframes rise{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
+@keyframes slidein{from{opacity:0;transform:translateX(16px)}to{opacity:1;transform:none}}
+@keyframes boot{from{opacity:0;transform:translateY(14px) scale(.985)}to{opacity:1;transform:none}}
+:root[data-theme="day"] body::after{opacity:.28}
+
+/* ============================================================
+   响应式
+   ============================================================ */
+@media(max-width:1180px){.telemetry{grid-template-columns:repeat(3,minmax(0,1fr))}.split{grid-template-columns:1fr}.radar{width:82px;height:82px}}
+@media(max-width:860px){
+  .topbar{padding:0 14px}.tb-sub,.tb-center .date{display:none}
+  .shell{grid-template-columns:1fr}
+  .sidebar{position:static;height:auto;flex-direction:row;align-items:center;gap:10px;padding:9px 12px;border-right:0;border-bottom:1px solid var(--line);overflow:auto}
+  .side-tag,.side-foot{display:none}
+  .nav{flex-direction:row;gap:5px}
+  .nav a{grid-template-columns:1fr;padding:4px 6px;flex:none}
+  /* 修复：窄屏保留编号图标，避免导航变成空白按钮 */
+  .nav a i{grid-row:auto;width:26px;height:26px}
+  .nav a span,.nav a em{display:none}
+  .main{padding:0 14px 36px}
+  .hero h1{font-size:23px}
+}
+@media(max-width:560px){
+  .telemetry{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .radar{display:none}
+  .edit-grid{grid-template-columns:1fr}
+  .tb-center{display:none}
+  .hero{padding:20px 0 16px}
+}
+</style>
+</head>
+<body>
+
+<!-- ==================== 登录 ==================== -->
+<div id="login">
+  <div class="login-card">
+    <div class="login-tag">SECURE ACCESS · LOCAL ONLY</div>
+    <h1>SING<span>-</span>BOX</h1>
+    <div class="login-sub">网络节点指挥中心 · 授权接入</div>
+    <div class="boot-lines">
+      &gt; 回环监听检测 <b>[OK]</b><br>
+      &gt; 命令白名单加载 <b>[OK]</b><br>
+      &gt; 会话加密通道 <b>[READY]</b>
+    </div>
+    <label class="lbl" for="pw">访问口令 / ACCESS KEY</label>
+    <input id="pw" type="password" autocomplete="current-password" placeholder="输入面板密码">
+    <button id="btn-login" class="btn block">&gt; 建立安全连接</button>
+    <div id="login-msg"></div>
+    <div class="secure-note"><span class="led"></span>127.0.0.1:8090 · SSH TUNNEL REQUIRED</div>
+  </div>
+</div>
+
+<!-- ==================== 主应用 ==================== -->
+<div id="app" class="app hide">
+  <header class="topbar">
+    <div class="tb-left">
+      <div class="tb-logo"><i>◈</i>SING-BOX</div>
+      <span class="tb-sep">//</span>
+      <span class="tb-sub">COMMAND CENTER</span>
+    </div>
+    <div class="tb-center"><span class="date" id="date">—</span><b id="clock">--:--:--</b></div>
+    <div class="tb-right">
+      <span id="svc" class="chip">CONFIG: —</span>
+      <button class="btn ghost" onclick="act('check')">校验配置</button>
+      <button class="btn ghost" onclick="logout()">退出</button>
+    </div>
+  </header>
+
+  <div class="shell">
+    <aside class="sidebar">
+      <div class="side-tag">NAVIGATION / 导航</div>
+      <nav class="nav">
+        <a href="#overview" class="on"><i>01</i><span>总览</span><em>OVERVIEW</em></a>
+        <a href="#nodes"><i>02</i><span>节点矩阵</span><em>NODES</em></a>
+        <a href="#deploy"><i>03</i><span>协议部署</span><em>DEPLOY</em></a>
+        <a href="#events"><i>04</i><span>事件流</span><em>EVENTS</em></a>
+        <a href="#terminal"><i>05</i><span>输出终端</span><em>TERMINAL</em></a>
+      </nav>
+      <div class="side-foot">
+        <div class="theme-row"><span>显示模式</span><div class="theme-toggle">
+          <button id="th-night" onclick="setTheme('night')">夜视</button><button id="th-day" onclick="setTheme('day')">日间</button>
+        </div></div>
+        <div class="secure-note"><span class="led"></span>LOCAL ONLY · 127.0.0.1</div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <div class="hero">
+        <div>
+          <div class="eyebrow">NETWORK OPERATIONS / NODE CONTROL</div>
+          <h1>指挥中心<span class="cur">_</span></h1>
+          <p>sing-box 安全接入网关 · 本地回环管理 · 实时遥测</p>
+        </div>
+        <div class="radar" aria-hidden="true">
+          <div class="radar-cross"></div><div class="radar-sweep"></div><div class="radar-blip"></div>
+        </div>
+      </div>
+
+      <section class="telemetry" id="overview">
+        <div class="metric" id="m-engine"><div class="metric-k">ENGINE / 引擎</div><div class="metric-v" id="v-engine">—</div><div class="metric-f" id="f-engine">检测中…</div><div class="metric-bar" style="width:100%"></div></div>
+        <div class="metric"><div class="metric-k">NODES / 节点</div><div class="metric-v" id="v-nodes">0</div><div class="metric-f">活动入站配置</div><div class="metric-bar" style="width:62%"></div></div>
+        <div class="metric"><div class="metric-k">UPTIME / 运行</div><div class="metric-v small" id="v-uptime" style="font-size:15px">—</div><div class="metric-f" id="f-uptime">启动时间未知</div><div class="metric-bar" style="width:44%"></div></div>
+        <div class="metric"><div class="metric-k">MEMORY / 内存</div><div class="metric-v small" id="v-mem" style="font-size:15px">—</div><div class="metric-f">常驻内存占用</div><div class="metric-bar" style="width:36%"></div></div>
+        <div class="metric"><div class="metric-k">CPU / 处理</div><div class="metric-v small" id="v-cpu" style="font-size:15px">—</div><div class="metric-f">累计 CPU 时间</div><div class="metric-bar" style="width:28%"></div></div>
+        <div class="metric" id="m-config"><div class="metric-k">CONFIG / 配置</div><div class="metric-v small" id="v-config" style="font-size:15px">—</div><div class="metric-f" id="f-config">sing-box check</div><div class="metric-bar" style="width:80%"></div></div>
+      </section>
+
+      <section class="panel" id="nodes">
+        <div class="panel-head"><h2><span class="idx">02</span>节点矩阵 <small>INBOUND MATRIX</small></h2><button class="btn ghost" onclick="loadList()">↻ 重新扫描</button></div>
+        <div class="tbl-wrap"><table>
+          <thead><tr><th>状态</th><th>标识</th><th>协议</th><th>端口</th><th>主机 / SNI</th><th>证书</th><th>操作</th></tr></thead>
+          <tbody id="tb"><tr><td colspan="7" class="muted">扫描中…</td></tr></tbody>
+        </table></div>
+      </section>
+
+      <div class="split">
+        <section class="panel" id="deploy">
+          <div class="panel-head"><h2><span class="idx">03</span>协议部署 <small>DEPLOY</small></h2><span class="chip">留空 / auto = 自动生成</span></div>
+          <div class="panel-body">
+            <div id="proto-tabs" class="ptabs"></div>
+            <div id="fields" class="fields"></div>
+            <div class="hint">TLS 类协议使用自签证书，客户端需开启 insecure / skip-cert-verify。</div>
+            <div class="deploy-foot"><button class="btn" onclick="doAdd()">&gt; 执行部署</button><span class="chip" id="deploy-proto">REality</span></div>
+          </div>
+        </section>
+
+        <section class="panel" id="events">
+          <div class="panel-head"><h2><span class="idx">04</span>事件流 <small>EVENT STREAM</small></h2><button class="btn ghost" onclick="loadEvents()">↻ 刷新</button></div>
+          <div class="panel-body"><div class="events" id="ev-body"><div class="ev-empty">加载中…</div></div></div>
+        </section>
+      </div>
+
+      <section class="panel" id="terminal">
+        <div class="panel-head"><h2><span class="idx">05</span>输出终端 <small>OUTPUT</small></h2><button class="btn ghost" onclick="$('out').textContent='—'">清空</button></div>
+        <div class="panel-body"><div class="term"><div class="term-bar"><i></i><i></i><i></i><span>sb://output</span></div><pre id="out">—</pre></div></div>
+      </section>
+
+      <footer class="foot">
+        <span>SB-WEB / LOCAL CONTROL PLANE · 仅绑定 127.0.0.1</span>
+        <span>安全事务：备份 → 变更 → check → restart（失败自动回滚）</span>
+      </footer>
+    </main>
+  </div>
+</div>
+
+<!-- ==================== 弹窗 ==================== -->
+<div id="modal" class="modal" onclick="if(event.target===this)closeModal()">
+  <div class="card">
+    <div class="modal-head" id="m-title">确认</div>
+    <div class="modal-body" id="m-body"></div>
+    <div class="modal-foot"><button class="btn ghost" onclick="closeModal()">取消</button><button id="m-ok" class="btn danger">确认</button></div>
+  </div>
+</div>
+<div id="toasts"></div>
+
+<script>
+'use strict';
+const S={token:'',rows:[],confirmFn:null,proto:'reality'};
+const $=id=>document.getElementById(id);
+const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+/* ---------- 主题 ---------- */
+function setTheme(t){
+  document.documentElement.dataset.theme=t;
+  try{localStorage.setItem('sb-theme',t);}catch(e){}
+  $('th-night').classList.toggle('on',t==='night');
+  $('th-day').classList.toggle('on',t==='day');
+}
+setTheme((()=>{try{const v=localStorage.getItem('sb-theme');return v==='light'?'day':(v==='dark'?'night':(v||'night'));}catch(e){return'night';}})());
+
+/* ---------- 实时时钟 ---------- */
+function tick(){
+  const d=new Date();
+  $('clock').textContent=d.toLocaleTimeString('zh-CN',{hour12:false});
+  $('date').textContent=d.toLocaleDateString('zh-CN');
+}
+tick();setInterval(tick,1000);
+
+/* ---------- 提示 ---------- */
+function show(msg,ok){
+  const d=document.createElement('div');
+  d.className='toast '+(ok?'ok':'err');d.textContent=msg;
+  $('toasts').appendChild(d);
+  setTimeout(()=>d.remove(),5200);
+}
+async function api(action,opts={}){
+  const r=await fetch('/api/'+action,{
+    method:opts.method||'GET',
+    headers:{'Content-Type':'application/json'},
+    credentials:'same-origin',
+    body:opts.body?JSON.stringify(opts.body):undefined
+  });
+  let j;try{j=await r.json();}catch(e){throw new Error('HTTP '+r.status);}
+  if(!j.ok&&j.error){
+    const err=new Error(j.error);
+    if(j.confirm_token)err.confirmToken=j.confirm_token;
+    throw err;
+  }
+  return j;
+}
+async function writeApi(action,args){
+  try{return await api(action,{method:'POST',body:{args}});}
+  catch(e){
+    if(!e.confirmToken)throw e;
+    return await api(action,{method:'POST',body:{args,confirm:e.confirmToken}});
+  }
+}
+
+/* ---------- 登录 ---------- */
+$('btn-login').onclick=async()=>{
+  $('btn-login').disabled=true;$('login-msg').innerHTML='';
+  try{
+    await api('login',{method:'POST',body:{password:$('pw').value}});
+    $('pw').value='';$('login').classList.add('hide');$('app').classList.remove('hide');
+    await boot();
+  }catch(e){$('login-msg').innerHTML='<div class="toast err" style="margin-top:14px;max-width:none">'+esc(e.message)+'</div>';}
+  finally{$('btn-login').disabled=false;}
+};
+$('pw').onkeydown=e=>{if(e.key==='Enter')$('btn-login').onclick();};
+async function logout(){await api('logout');location.reload();}
+async function boot(){await Promise.all([loadSystem(),loadList(),loadEvents(),act('check',true)]);}
+
+/* ---------- 遥测 ---------- */
+async function loadSystem(){
+  try{
+    const j=await api('system');const d=j.data||{};
+    const v=$('v-engine');
+    v.textContent=d.active?'ONLINE':'OFFLINE';
+    v.className='metric-v '+(d.active?'ok':'bad');
+    $('m-engine').classList.toggle('bad',!d.active);
+    $('f-engine').textContent=d.active?('PID '+(d.pid||'—')+' · '+d.state):(d.state||'服务未运行');
+    $('v-nodes').textContent=String(d.inbounds!=null?d.inbounds:(S.rows.length));
+    $('v-uptime').textContent=d.duration||'—';
+    $('f-uptime').textContent=d.since?('自 '+d.since.replace(/\s*;.*/,'')):'启动时间未知';
+    $('v-mem').textContent=d.memory||'—';
+    $('v-cpu').textContent=d.cpu||'—';
+  }catch(e){/* 遥测失败不打断主流程 */}
+}
+
+/* ---------- 节点列表 ---------- */
+const PLABEL={reality:'VLESS · Reality',hy2:'Hysteria2',ss:'Shadowsocks 2022',tuic:'TUIC v5',trojan:'Trojan',vmess:'VMess · WS · TLS'};
+async function loadList(){
+  try{
+    const j=await api('list');S.rows=j.data||[];
+    $('v-nodes').textContent=String(S.rows.length);
+    $('tb').innerHTML=S.rows.length?S.rows.map(r=>
+      '<tr>'+
+      '<td><span class="st-dot"></span><span style="font:10px var(--mono);color:var(--faint)">ACTIVE</span></td>'+
+      '<td><code>'+esc(r.tag)+'</code></td>'+
+      '<td><span class="tag '+esc(r.protocol)+'">'+esc(PLABEL[r.protocol]||r.protocol)+'</span></td>'+
+      '<td><span class="port">'+esc(r.port)+'</span></td>'+
+      '<td class="hostcell" title="'+esc(r.host+' / '+r.sni)+'">'+esc(r.host)+' / '+esc(r.sni)+'</td>'+
+      '<td>'+(r.insecure?'<span class="tag warn">自签</span>':'<span style="color:var(--faint)">—</span>')+'</td>'+
+      '<td><div class="ops">'+
+        '<button class="btn ghost" data-act="url" data-name="'+esc(r.tag)+'">链接</button>'+
+        '<button class="btn ghost" data-act="qr" data-name="'+esc(r.tag)+'">二维码</button>'+
+        '<button class="btn ghost" data-act="edit" data-name="'+esc(r.tag)+'">编辑</button>'+
+        '<button class="btn ghost" data-act="info" data-name="'+esc(r.tag)+'">详情</button>'+
+        '<button class="btn danger" data-act="del" data-name="'+esc(r.tag)+'">删除</button>'+
+      '</div></td></tr>'
+    ).join(''):
+    '<tr><td colspan="7"><div class="empty"><div class="glyph">＋</div><p>节点矩阵为空</p><small>在「协议部署」创建第一条，或使用 sb 命令行工具</small></div></td></tr>';
+  }catch(e){show(e.message,false);}
+}
+$('tb').addEventListener('click',e=>{
+  const b=e.target.closest('[data-act]');if(!b)return;
+  const n=b.getAttribute('data-name'),a=b.getAttribute('data-act');
+  const map={url:showUrl,qr:showQr,edit:editConfig,info:showInfo,del:askDel};
+  if(map[a])map[a](n);
+});
+
+/* ---------- 协议表单 ---------- */
+const PROTOS=['reality','hy2','ss','tuic','trojan','vmess'];
+const FIELDS={
+  reality:[['port','端口','auto'],['uuid','UUID','auto'],['sni','SNI / 域名','www.microsoft.com']],
+  hy2:    [['port','端口','auto'],['pass','密码','auto'],['host','域名 / IP','auto']],
+  ss:     [['port','端口','auto'],['pass','密钥 (auto 生成)','auto'],['method','加密方式','2022-blake3-aes-128-gcm']],
+  tuic:   [['port','端口','auto'],['uuid','UUID','auto'],['host','域名 / IP','auto']],
+  trojan: [['port','端口','auto'],['pass','密码','auto'],['host','域名 / IP','auto']],
+  vmess:  [['port','端口','auto'],['uuid','UUID','auto'],['host','域名 / IP','auto'],['path','路径','/ws']],
+};
+function renderTabs(){
+  $('proto-tabs').innerHTML=PROTOS.map(p=>
+    '<button type="button" class="ptab'+(p===S.proto?' on':'')+'" onclick="pickProto(\''+p+'\')">'+esc(PLABEL[p])+'</button>'
+  ).join('');
+  $('deploy-proto').textContent=(PLABEL[S.proto]||S.proto).toUpperCase();
+}
+function pickProto(p){S.proto=p;renderTabs();renderFields();}
+function renderFields(){
+  $('fields').innerHTML=FIELDS[S.proto].map(([k,l,v])=>
+    '<div><label class="lbl" for="f-'+k+'">'+esc(l)+'</label>'+
+    (k==='method'
+      ? '<select id="f-'+k+'"><option>2022-blake3-aes-128-gcm</option><option>2022-blake3-aes-256-gcm</option></select>'
+      : '<input id="f-'+k+'" value="'+esc(v)+'">')+'</div>'
+  ).join('');
+}
+function collectArgs(){return FIELDS[S.proto].map(([k])=>$('f-'+k).value.trim()||'auto');}
+async function doAdd(){
+  const proto=S.proto,args=collectArgs();
+  openModal('确认部署 · '+esc(PLABEL[proto]||proto),
+    '参数：<code>'+esc(args.join(' / '))+'</code><br>服务端将先备份，校验通过后重启。',
+    async()=>{
+      try{await writeApi('add',[proto,...args]);show('节点部署成功',true);await loadList();await loadSystem();}
+      catch(err){show(err.message,false);}
+    },'执行部署');
+}
+
+/* ---------- 只读操作 ---------- */
+// 链接/详情改为弹窗展示（原先写入页面底部终端，用户看不见，像"没反应"）
+async function showUrl(name){
+  openModal('客户端链接 / '+esc(name),'<div class="busy">正在读取链接…</div>',null);
+  try{
+    const j=await api('url',{method:'POST',body:{args:[name]}});
+    const u=(j.data?.text||j.data?.stdout||'').trim();
+    openModal('客户端链接 / '+esc(name),
+      '<div class="kv-label">分享链接</div>'+
+      '<pre class="text-view">'+esc(u)+'</pre>'+
+      '<div class="hint">复制后导入客户端；面板仅本机可访问。</div>'+
+      '<div style="margin-top:12px"><button class="btn ghost" onclick="copyUrl(\''+esc(name)+'\')">复制分享链接</button></div>',
+      null);
+  }catch(e){show(e.message,false);closeModal();}
+}
+async function showInfo(name){
+  openModal('配置详情 / '+esc(name),'<div class="busy">正在读取配置…</div>',null);
+  try{
+    const j=await api('info',{method:'POST',body:{args:[name]}});
+    const t=(j.data?.text||j.data?.stdout||'').trim();
+    openModal('配置详情 / '+esc(name),
+      '<div class="kv-label">元数据 JSON</div>'+
+      '<pre class="text-view">'+esc(t)+'</pre>',null);
+  }catch(e){show(e.message,false);closeModal();}
+}
+function showQr(name){
+  const src='/api/qr.png?name='+encodeURIComponent(name);
+  openModal('二维码 / '+esc(name),
+    '<div class="qr-wrap"><img class="qr-img" src="'+src+'" alt="二维码" '+
+      'onload="this.style.display=\'\';document.getElementById(\'qr-err\').style.display=\'none\'" '+
+      'onerror="this.style.display=\'none\';document.getElementById(\'qr-err\').style.display=\'block\'"></div>'+
+    '<div id="qr-err" class="qr-err">二维码加载失败：后端无法生成链接，请检查该节点配置。</div>'+
+    '<div style="margin-top:12px">用手机客户端扫码导入；面板仅本机可访问。</div>'+
+    '<div style="margin-top:10px"><button class="btn ghost" onclick="copyUrl(\''+esc(name)+'\')">复制分享链接</button></div>',
+    null);
+}
+async function copyUrl(name){
+  try{
+    const j=await api('url',{method:'POST',body:{args:[name]}});
+    const u=(j.data?.text||j.data?.stdout||'').trim();
+    await navigator.clipboard.writeText(u);
+    show('链接已复制',true);
+  }catch(e){show(e.message,false);}
+}
+
+/* ---------- 编辑 ---------- */
+function fieldHtml(key,label,val,type,secret){
+  // 修复：密码/密钥绝不回显到 DOM（type=password 仍可在源码中看到明文）
+  if(secret){
+    return '<div><label class="lbl" for="e-'+key+'">'+esc(label)+'</label>'+
+      '<input id="e-'+key+'" type="password" data-edit="'+key+'" data-old="" value="" '+
+      'placeholder="留空不修改 · auto 自动生成" autocomplete="new-password"></div>';
+  }
+  const v=val==null?'':String(val);
+  return '<div><label class="lbl" for="e-'+key+'">'+esc(label)+'</label>'+
+    '<input id="e-'+key+'" type="'+(type||'text')+'" data-edit="'+key+'" data-old="'+esc(v)+'" value="'+esc(v)+'"></div>';
+}
+function selectHtml(key,label,val,opts){
+  const v=val==null?'':String(val);
+  return '<div><label class="lbl" for="e-'+key+'">'+esc(label)+'</label>'+
+    '<select id="e-'+key+'" data-edit="'+key+'" data-old="'+esc(v)+'">'+
+    opts.map(o=>'<option'+(o===v?' selected':'')+'>'+esc(o)+'</option>').join('')+'</select></div>';
+}
+async function editConfig(name){
+  try{
+    const j=await api('info',{method:'POST',body:{args:[name]}});
+    const d=JSON.parse((j.data?.text||j.data?.stdout||'{}').trim());
+    const p=d.protocol||'';
+    let h=fieldHtml('port','端口',d.port);
+    if(['reality','tuic','vmess'].indexOf(p)>=0) h+=fieldHtml('id','UUID / ID',d.uuid);
+    if(['hy2','ss','tuic','trojan'].indexOf(p)>=0) h+=fieldHtml('pass','密码 / 密钥',null,'password',true);
+    if(p==='ss') h+=selectHtml('method','加密方式',d.method,
+      ['2022-blake3-aes-128-gcm','2022-blake3-aes-256-gcm']);
+    h+=fieldHtml('host',p==='reality'?'SNI / 域名':'域名 / IP',d.sni||d.host);
+    if(p==='vmess') h+=fieldHtml('path','路径',d.path);
+    openModal('编辑节点 / '+esc(name),
+      '<div class="edit-grid">'+h+'</div>'+
+      '<div class="hint">仅提交变化项；每项独立备份，check 通过后重启。密码留空表示不修改，填 auto 自动生成。</div>',
+      async()=>{
+        const changes=[];
+        document.querySelectorAll('[data-edit]').forEach(el=>{
+          const k=el.getAttribute('data-edit');
+          const old=el.getAttribute('data-old')||'';
+          const cur=(el.value||'').trim();
+          if(cur===old)return;
+          if(k==='pass'&&cur==='')return;
+          changes.push([k,cur||'auto']);
+        });
+        if(!changes.length){show('没有需要保存的变化',false);return;}
+        if(changes.some(c=>c[0]==='method')){
+          const i=changes.findIndex(c=>c[0]==='pass');
+          if(i>=0)changes.splice(i,1);
+        }
+        try{
+          for(const [opt,val] of changes) await writeApi('change',[name,opt,val]);
+          $('out').textContent='[编辑] '+name+'\n'+changes.map(c=>c[0]+' -> '+c[1]).join('\n');
+          show('已保存 '+changes.length+' 项',true);
+          await loadList();
+        }catch(err){show(err.message,false);}
+      },'保存修改');
+  }catch(e){show(e.message,false);}
+}
+async function act(action,quiet){
+  try{
+    const j=await api(action,{method:'POST',body:{args:[]}});
+    const t=j.data?.text||j.data?.stdout||'OK';
+    $('svc').textContent='CONFIG: OK';$('svc').className='chip ok';
+    $('v-config').textContent='通过';$('v-config').className='metric-v small ok';
+    $('m-config').classList.remove('bad');
+    if(!quiet){$('out').textContent='['+action+']\n'+t;show('配置校验通过',true);}
+  }catch(e){
+    $('svc').textContent='CONFIG: FAIL';$('svc').className='chip bad';
+    $('v-config').textContent='失败';$('v-config').className='metric-v small bad';
+    $('m-config').classList.add('bad');
+    if(!quiet)show(e.message,false);
+  }
+}
+
+/* ---------- 事件流 ---------- */
+async function loadEvents(){
+  try{
+    const j=await api('log');
+    const lines=(j.data?.text||j.data?.stdout||'').split('\n').map(s=>s.trim()).filter(Boolean).slice(-16);
+    $('ev-body').innerHTML=lines.length?lines.map(l=>{
+      const m=l.match(/^([A-Z][a-z]{2}\s+\d+\s+\d{2}:\d{2}:\d{2})/);
+      const t=m?m[1]:'—';
+      const body=m?l.slice(m[1].length).trim():l;
+      return '<div class="ev"><time>'+esc(t)+'</time><span>'+esc(body)+'</span></div>';
+    }).join(''):'<div class="ev-empty">暂无事件记录</div>';
+  }catch(e){$('ev-body').innerHTML='<div class="ev-empty">事件读取失败：'+esc(e.message)+'</div>';}
+}
+
+/* ---------- 删除 ---------- */
+async function askDel(name){
+  openModal('终止链路 / 删除','确认删除 <span class="kv">'+esc(name)+'</span>？<br><span style="color:var(--faint)">服务端会先自动备份，可用 sb rollback 恢复。</span>',async()=>{
+    try{await writeApi('del',[name]);show('已删除（已自动备份）',true);await loadList();await loadSystem();}
+    catch(e){show(e.message,false);}
+  },'确认删除');
+}
+function openModal(title,body,fn,okLabel){
+  $('m-title').textContent=title;$('m-body').innerHTML=body;S.confirmFn=fn;
+  // 纯展示弹窗（无回调）显示「关闭」按钮，避免用户找不到出口
+  $('m-ok').style.display='';$('m-ok').className='btn'+(fn?' danger':' ghost');
+  $('m-ok').textContent=fn?(okLabel||'确认'):'关闭';
+  $('modal').classList.add('on');
+}
+function closeModal(){$('modal').classList.remove('on');S.confirmFn=null;}
+$('m-ok').onclick=async()=>{const f=S.confirmFn;closeModal();if(f)await f();};
+
+/* ---------- 导航高亮 ---------- */
+document.querySelectorAll('.nav a').forEach(a=>{
+  a.addEventListener('click',()=>{
+    document.querySelectorAll('.nav a').forEach(x=>x.classList.remove('on'));
+    a.classList.add('on');
+  });
+});
+
+/* ---------- 初始化 ---------- */
+renderTabs();renderFields();
+fetch('/api/session',{credentials:'same-origin'}).then(r=>r.json()).then(j=>{
+  if(j.authenticated){$('login').classList.add('hide');$('app').classList.remove('hide');boot();}
+}).catch(()=>{});
+setInterval(()=>{if(!$('app').classList.contains('hide'))loadSystem();},15000);
+</script>
+</body>
+</html>

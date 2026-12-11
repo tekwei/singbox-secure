@@ -1,0 +1,551 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+sb-web - sing-box 安全管理面板后端
+
+安全设计：
+  1. 只绑定 127.0.0.1，不暴露公网
+  2. 密码登录 + HttpOnly/SameSite Cookie + 服务端会话 + 失败锁定
+  3. 命令白名单：绝不拼接 shell，全部用 subprocess 参数数组调用 sb
+  4. 写操作强制二次确认（客户端传 confirm token，服务端校验）
+  5. 每次操作写审计日志（时间、会话、命令、结果）
+
+依赖：Python 3.8+ 标准库；sb CLI 已安装。
+"""
+import argparse
+import hashlib
+import hmac
+import http.cookies
+import json
+import os
+import re
+import secrets
+import subprocess
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs
+
+import qrcode  # 同目录的纯标准库 QR 生成器，不依赖第三方包
+
+
+class BodyError(Exception):
+    """请求体非法，携带应返回的 HTTP 状态码。"""
+    def __init__(self, code, msg):
+        super().__init__(msg)
+        self.code = code
+        self.msg = msg
+
+VERSION = "1.0.0"
+SB = "/usr/local/bin/sb"
+CONFIG_PATH = "/etc/sing-box/web.json"
+SESSION_TTL = 3600
+MAX_FAILED = 5
+LOCK_SECONDS = 300
+AUDIT_PATH = "/var/log/sb-web-audit.log"
+
+# ---------- 命令白名单 ----------
+# 每项: (sb 子命令, 允许的参数校验器, 是否写操作)
+PROTOCOL_ARGS = {
+    "reality": (3, lambda a: _port(a[0]) and _uuid_or_auto(a[1]) and _host(a[2])),
+    "hy2":     (3, lambda a: _port(a[0]) and _secret(a[1]) and _host(a[2])),
+    "ss":      (3, lambda a: _port(a[0]) and _secret(a[1]) and a[2] in
+                ("auto", "2022-blake3-aes-128-gcm", "2022-blake3-aes-256-gcm")),
+    "tuic":    (3, lambda a: _port(a[0]) and _uuid_or_auto(a[1]) and _host(a[2])),
+    "trojan":  (3, lambda a: _port(a[0]) and _secret(a[1]) and _host(a[2])),
+    "vmess":   (4, lambda a: _port(a[0]) and _uuid_or_auto(a[1]) and _host(a[2]) and _path(a[3])),
+}
+
+def _port(v):
+    return isinstance(v, str) and (v == "auto" or (v.isdigit() and 1 <= int(v) <= 65535))
+
+def _uuid_or_auto(v):
+    return isinstance(v, str) and (v == "auto" or bool(
+        re.fullmatch(r"[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", v)))
+
+def _host(v):
+    # 与 CLI 的 valid_host 对齐：禁止空标签、首尾连字符/点、下划线
+    return (isinstance(v, str) and 0 < len(v) <= 253 and
+            bool(re.fullmatch(r"[A-Za-z0-9]([A-Za-z0-9.\-]*[A-Za-z0-9])?", v)) and
+            ".." not in v)
+
+def _path(v):
+    return isinstance(v, str) and bool(re.fullmatch(r"/[A-Za-z0-9_./\-]+", v)) and ".." not in v
+
+def _text(v, n):
+    return isinstance(v, str) and 0 < len(v) <= n and "\x00" not in v
+
+# 面板表单里的密码字段：默认拒绝 shell 元字符与换行，纵深防御
+# （即使 subprocess 用参数数组，仍避免异常字符进入日志/链接/二次确认载荷）
+def _secret(v):
+    if v == "auto":
+        return True
+    return (isinstance(v, str) and 0 < len(v) <= 128 and
+            not re.search(r"[\x00-\x1f;'\"$`\\|&<>()]", v))
+
+def _name(v):
+    return isinstance(v, str) and bool(re.fullmatch(r"[A-Za-z0-9.\-]+", v)) and len(v) <= 64
+
+def _change_value(opt, v):
+    if not isinstance(v, str) or len(v) > 256 or "\x00" in v:
+        return False
+    if opt == "port":
+        return _port(v)
+    if opt == "id":
+        return _uuid_or_auto(v)
+    if opt == "pass":
+        return _secret(v)
+    if opt == "host":
+        return v == "auto" or _host(v)
+    if opt == "path":
+        # 修复（审查 P2-1）：前端把空值统一补成 "auto"，CLI 的 apply_change 支持
+        # path=auto，后端也要放行，否则「清空 path 再保存」必然 400。
+        return v == "auto" or _path(v)
+    if opt == "method":
+        return v in ("auto", "2022-blake3-aes-128-gcm", "2022-blake3-aes-256-gcm")
+    return False
+
+# 路由: name -> (verify(args), write?)
+ROUTES = {
+    "system":   (lambda a: len(a) == 0, False),
+    "status":   (lambda a: len(a) == 0, False),
+    "list":     (lambda a: len(a) == 0, False),
+    "check":    (lambda a: len(a) == 0, False),
+    "log":      (lambda a: len(a) == 0, False),
+    "backups":  (lambda a: len(a) == 0, False),
+    "info":     (lambda a: len(a) <= 1 and all(map(_name, a)), False),
+    "url":      (lambda a: len(a) <= 1 and all(map(_name, a)), False),
+    "qr":       (lambda a: len(a) <= 1 and all(map(_name, a)), False),
+    "add":      (lambda a: len(a) >= 1 and a[0] in PROTOCOL_ARGS and
+                 len(a) == PROTOCOL_ARGS[a[0]][0] + 1 and
+                 PROTOCOL_ARGS[a[0]][1](a[1:]), True),
+    "del":      (lambda a: len(a) == 1 and _name(a[0]), True),
+    "change":   (lambda a: len(a) == 3 and _name(a[0]) and
+                 a[1] in ("port", "id", "pass", "host", "path", "method") and
+                 _change_value(a[1], a[2]), True),
+}
+
+# ---------- 全局状态 ----------
+SESSIONS = {}          # token -> expire_ts
+FAILED = {}            # ip -> (count, until_ts)
+STATE_LOCK = threading.Lock()
+CFG = {}
+SB_BIN = SB
+META_DIR = "/etc/sing-box/meta"
+# 每次启动随机：确认令牌无法被客户端自行推导，且绑定当前会话
+SERVER_SECRET = secrets.token_hex(32)
+
+def audit(action, detail, ok):
+    d = dict(detail)
+    # 审计绝不能落明文密码：hy2/ss/trojan 的第 3 个参数是密码/密钥
+    args = d.get("args")
+    if action == "add" and isinstance(args, list) and args:
+        if args[0] in ("hy2", "ss", "trojan") and len(args) > 2:
+            masked = list(args)
+            masked[2] = "***"
+            d["args"] = masked
+    if action == "change" and isinstance(args, list) and len(args) >= 3 and args[1] == "pass":
+        masked = list(args)
+        masked[2] = "***"
+        d["args"] = masked
+    line = json.dumps({
+        "ts": int(time.time()),
+        "action": action,
+        "detail": d,
+        "ok": ok,
+        "remote": "127.0.0.1",
+    }, ensure_ascii=False)
+    try:
+        # 显式 0600：避免依赖 umask 导致其他本机用户可读审计日志
+        fd = os.open(AUDIT_PATH, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        with os.fdopen(fd, "a", encoding="utf-8") as f:
+            f.write(line + "\n")
+    except OSError:
+        pass
+
+def load_config(path):
+    global CFG, SB_BIN, SESSION_TTL, MAX_FAILED, META_DIR
+    with open(path, encoding="utf-8") as f:
+        CFG = json.load(f)
+    cfg_dir = os.path.dirname(os.path.abspath(path))
+    for k, default in (("sb_bin", SB), ("host", "127.0.0.1"), ("port", 8090),
+                       ("session_ttl", SESSION_TTL), ("max_failed", MAX_FAILED)):
+        CFG.setdefault(k, default)
+    SESSION_TTL = int(CFG["session_ttl"])
+    MAX_FAILED = int(CFG["max_failed"])
+    SB_BIN = CFG["sb_bin"]
+    META_DIR = os.path.join(os.path.dirname(os.path.abspath(path)), "meta")
+    if "password_hash" not in CFG:
+        raise SystemExit("配置缺少 password_hash，请先运行 setup.py")
+
+def hash_password(pw, salt=None):
+    salt = salt or secrets.token_hex(16)
+    dk = hashlib.pbkdf2_hmac("sha256", pw.encode("utf-8"), bytes.fromhex(salt), 200000)
+    return "pbkdf2$200000$%s$%s" % (salt, dk.hex())
+
+def verify_password(pw, stored):
+    try:
+        algo, iters, salt, expected = stored.split("$", 3)
+        if algo != "pbkdf2":
+            return False
+        dk = hashlib.pbkdf2_hmac("sha256", pw.encode("utf-8"), bytes.fromhex(salt), int(iters))
+        return hmac.compare_digest(dk.hex(), expected)
+    except Exception:
+        return False
+
+def new_session():
+    tok = secrets.token_urlsafe(32)
+    with STATE_LOCK:
+        now = time.time()
+        for k, exp in list(SESSIONS.items()):
+            if exp < now:
+                SESSIONS.pop(k, None)
+        SESSIONS[tok] = now + SESSION_TTL
+    return tok
+
+def valid_session(tok):
+    if not tok:
+        return False
+    with STATE_LOCK:
+        exp = SESSIONS.get(tok)
+        if exp and exp > time.time():
+            return True
+        SESSIONS.pop(tok, None)
+    return False
+
+def run_sb(argv, timeout=30):
+    """唯一调用 sb 的入口：参数数组，无 shell，无字符串拼接。"""
+    if not os.path.isfile(SB_BIN) or not os.access(SB_BIN, os.X_OK):
+        return 127, "", "sb CLI 不可执行：%s" % SB_BIN
+    try:
+        # 修复（审查 P2-3）：system_stats 解析 systemctl status 的英文标签
+        # （Active:/Main PID: 等），中文 locale 下会误报 OFFLINE。统一 LC_ALL=C。
+        env = {**os.environ, "LC_ALL": "C", "LANG": "C"}
+        p = subprocess.run([SB_BIN] + list(argv), capture_output=True,
+                           text=True, timeout=timeout, errors="replace", env=env)
+        return p.returncode, p.stdout, p.stderr
+    except subprocess.TimeoutExpired:
+        return 124, "", "命令超时"
+    except OSError as e:
+        return 126, "", str(e)
+
+def list_configs():
+    """直接读取 meta JSON（只读），避免反复 fork sb。"""
+    out = []
+    if not os.path.isdir(META_DIR):
+        return out
+    for name in sorted(os.listdir(META_DIR)):
+        if not name.endswith(".json"):
+            continue
+        try:
+            with open(os.path.join(META_DIR, name), encoding="utf-8") as f:
+                d = json.load(f)
+            out.append({
+                "tag": d.get("tag", name[:-5]),
+                "protocol": d.get("protocol", "?"),
+                "port": d.get("port"),
+                "host": d.get("host", d.get("sni", "")),
+                "sni": d.get("sni", ""),
+                "insecure": d.get("insecure", "0") == "1",
+                "created": d.get("created", ""),
+            })
+        except (OSError, ValueError):
+            continue
+    return out
+
+def system_stats():
+    """将 sb status 的文本输出解析为指挥中心可用的结构化遥测数据（只读）。"""
+    d = {"active": False, "state": "unknown", "sub": "", "pid": "",
+         "since": "", "duration": "", "memory": "", "cpu": "",
+         "inbounds": len(list_configs()), "web_version": VERSION}
+    rc, out, err = run_sb(["status"], timeout=10)
+    text = (out or err or "").strip()
+    if rc == 0 and text:
+        m = re.search(r"Active:\s*(\w+)(?:\s*\(([^)]+)\))?", text)
+        if m:
+            d["state"] = m.group(1).lower()
+            d["sub"] = (m.group(2) or "").lower()
+            d["active"] = d["state"] == "active"
+        m = re.search(r"since\s+(.+?)\s*;\s*([^\n]+)", text)
+        if m:
+            d["since"] = m.group(1).strip()
+            d["duration"] = m.group(2).strip()
+        m = re.search(r"Main PID:\s*(\d+)", text)
+        if m:
+            d["pid"] = m.group(1)
+        m = re.search(r"Memory:\s*([\d.]+\s*\w+)", text)
+        if m:
+            d["memory"] = m.group(1)
+        m = re.search(r"CPU:\s*([\d.]+\s*\w+)", text)
+        if m:
+            d["cpu"] = m.group(1)
+    return d
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "sb-web/" + VERSION
+
+    # ---------- 基础设施 ----------
+    def log_message(self, fmt, *args):
+        pass  # 审计走 AUDIT_PATH
+
+    def send_json(self, code, obj):
+        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.end_headers()
+        self.wfile.write(body)
+
+
+    def read_body(self, limit=8192):
+        # 修复（审查 P3）：非法 Content-Length 原先抛 ValueError 导致连接被静默关闭；
+        # 超限原先静默当空 body。改为明确返回 400 / 413。
+        raw_len = self.headers.get("Content-Length", "0")
+        try:
+            n = int(raw_len)
+        except (TypeError, ValueError):
+            raise BodyError(400, "Content-Length 非法")
+        if n < 0:
+            raise BodyError(400, "Content-Length 非法")
+        if n > limit:
+            raise BodyError(413, "请求体过大")
+        if n == 0:
+            return {}
+        raw = self.rfile.read(n)
+        try:
+            obj = json.loads(raw.decode("utf-8"))
+            return obj if isinstance(obj, dict) else {}
+        except (ValueError, UnicodeDecodeError):
+            raise BodyError(400, "请求体不是合法 JSON")
+
+    def session_token(self):
+        c = http.cookies.SimpleCookie()
+        try:
+            c.load(self.headers.get("Cookie", ""))
+        except http.cookies.CookieError:
+            return ""
+        return c.get("sb_session").value if c.get("sb_session") else ""
+
+    def require_auth(self):
+        if valid_session(self.session_token()):
+            return True
+        self.send_json(401, {"ok": False, "error": "未登录或会话过期"})
+        return False
+
+    def do_GET(self):
+        path = self.path.split("?", 1)[0]
+        if path == "/":
+            return self.serve_index()
+        if path == "/api/health":
+            return self.send_json(200, {"ok": True, "version": VERSION})
+        if path == "/api/session":
+            return self.send_json(200, {"authenticated": valid_session(self.session_token())})
+        if path == "/api/logout":
+            tok = self.session_token()
+            with STATE_LOCK:
+                SESSIONS.pop(tok, None)
+            self.set_cookie("")
+            audit("logout", {}, True)
+            return self.send_json(200, {"ok": True})
+        if path == "/api/qr.png":
+            if not self.require_auth():
+                return
+            return self.serve_qr_png(self.path)
+        if not path.startswith("/api/"):
+            return self.send_json(404, {"ok": False, "error": "not found"})
+        if not self.require_auth():
+            return
+        action = path[5:]
+        if action == "system":
+            return self.send_json(200, {"ok": True, "data": system_stats()})
+        if action == "list":
+            return self.send_json(200, {"ok": True, "data": list_configs()})
+        return self.handle_action(action, [])
+
+    def do_POST(self):
+        path = self.path.split("?", 1)[0]
+        if path == "/api/login":
+            return self.login()
+        if path == "/api/logout":
+            return self.do_GET()
+        if not path.startswith("/api/"):
+            return self.send_json(404, {"ok": False, "error": "not found"})
+        if not self.require_auth():
+            return
+        action = path[5:]
+        try:
+            body = self.read_body()
+        except BodyError as e:
+            return self.send_json(e.code, {"ok": False, "error": e.msg})
+        argv = body.get("args", [])
+        if not isinstance(argv, list) or not all(isinstance(x, str) for x in argv):
+            return self.send_json(400, {"ok": False, "error": "args 必须是字符串数组"})
+        return self.handle_action(action, argv, body)
+
+    # ---------- 认证 ----------
+    def login(self):
+        ip = self.client_address[0]
+        now = time.time()
+        with STATE_LOCK:
+            cnt, until = FAILED.get(ip, (0, 0))
+            if now < until:
+                return self.send_json(429, {"ok": False, "error": "登录失败次数过多，请稍后再试"})
+            if until and now >= until:
+                # 锁定已到期：清零重新开始，避免到期后再次触发锁定
+                FAILED[ip] = (0, 0)
+                cnt = 0
+        try:
+            body = self.read_body()
+        except BodyError as e:
+            return self.send_json(e.code, {"ok": False, "error": e.msg})
+        pw = body.get("password", "")
+        if not isinstance(pw, str) or not verify_password(pw, CFG.get("password_hash", "")):
+            with STATE_LOCK:
+                cnt, _ = FAILED.get(ip, (0, 0))
+                cnt += 1
+                # 达到阈值即进入锁定，且锁定起点固定，避免后续请求不断续期
+                until = now + LOCK_SECONDS if cnt >= MAX_FAILED else 0
+                FAILED[ip] = (cnt, until)
+            audit("login", {"result": "fail"}, False)
+            return self.send_json(401, {"ok": False, "error": "密码错误"})
+        with STATE_LOCK:
+            FAILED.pop(ip, None)
+        tok = new_session()
+        self.set_cookie(tok)
+        audit("login", {"result": "ok"}, True)
+        return self.send_json(200, {"ok": True})
+
+    def set_cookie(self, tok):
+        # BaseHTTPRequestHandler 在 send_response 后调用 end_headers，
+        # 这里把 Set-Cookie 暂存，由 end_headers 统一输出（避免重复头）
+        self.send_header_override = (
+            "sb_session=%s; Path=/; HttpOnly; SameSite=Strict%s" %
+            (tok, "; Max-Age=0" if not tok else "")
+        )
+
+    def serve_qr_png(self, rawpath):
+        """按配置名输出二维码图片；链接由 sb url 生成，避免重复实现。"""
+        query = parse_qs(rawpath.split("?", 1)[1] if "?" in rawpath else "")
+        name = query.get("name", [""])[0]
+        if not _name(name):
+            return self.send_json(400, {"ok": False, "error": "非法配置名"})
+        rc, out, err = run_sb(["url", name], timeout=15)
+        if rc != 0 or not out.strip():
+            return self.send_json(502, {"ok": False,
+                                        "error": (err or "生成链接失败").strip()[-500:]})
+        try:
+            png = qrcode.make_png(out.strip().splitlines()[0])
+        except ValueError as e:
+            return self.send_json(400, {"ok": False, "error": str(e)})
+        self.send_response(200)
+        self.send_header("Content-Type", "image/png")
+        self.send_header("Content-Length", str(len(png)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Security-Policy", "default-src 'none'; img-src data:")
+        self.end_headers()
+        self.wfile.write(png)
+
+    # ---------- 动作分发 ----------
+    def handle_action(self, action, argv, body=None):
+        if action not in ROUTES:
+            audit("unknown", {"action": action}, False)
+            return self.send_json(400, {"ok": False, "error": "不支持的操作：%s" % action})
+        verifier, is_write = ROUTES[action]
+        if not verifier(argv):
+            audit(action, {"args": argv, "result": "invalid"}, False)
+            return self.send_json(400, {"ok": False, "error": "参数校验未通过"})
+        body = body or {}
+
+        if is_write:
+            # 二次确认：客户端必须携带 confirm=confirm-token 且匹配动作
+            payload = (action + ":" + ":".join(argv)).encode("utf-8")
+            mac = hmac.new((SERVER_SECRET + self.session_token()).encode("utf-8"),
+                           payload, hashlib.sha256).hexdigest()
+            expect = "confirm:" + mac
+            if body.get("confirm") != expect:
+                audit(action, {"args": argv, "result": "no-confirm"}, False)
+                return self.send_json(428, {"ok": False, "error": "需要二次确认",
+                                            "confirm_token": expect,
+                                            "args": argv})
+
+        # 转换为 sb 命令
+        if action == "system":
+            return self.send_json(200, {"ok": True, "data": system_stats()})
+        if action == "list":
+            data = list_configs()
+            return self.send_json(200, {"ok": True, "data": data})
+        if action == "log":
+            # sb log 带 -f 会永久阻塞，8s 超时后必然返回错误；
+            # 改用非 follow 的 sb logs，取最近 100 行。
+            rc, out, err = run_sb(["logs", "100"], timeout=8)
+        else:
+            cmd = [action] + argv
+            if action == "del":
+                cmd.append("--force")  # Web 层已做二次确认，CLI 交互确认无法使用
+            rc, out, err = run_sb(cmd)
+
+        ok = rc == 0
+        audit(action, {"args": argv, "rc": rc}, ok)
+        if not ok:
+            return self.send_json(502, {"ok": False, "error": (err or out or "命令失败").strip()[-2000:]})
+        data = {"stdout": out.strip(), "stderr": err.strip()}
+        if action in ("info", "url", "qr", "status", "check", "backups", "change"):
+            data["text"] = out.strip()
+        return self.send_json(200, {"ok": True, "data": data})
+
+    def serve_index(self):
+        try:
+            with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "index.html"),
+                      "rb") as f:
+                body = f.read()
+        except OSError:
+            body = b"<h1>index.html missing</h1>"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Security-Policy", "default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: 'self'")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def end_headers(self):
+        if getattr(self, "send_header_override", None):
+            self.send_header("Set-Cookie", self.send_header_override)
+            self.send_header_override = None
+        super().end_headers()
+
+class WebServer(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+def main():
+    global AUDIT_PATH
+    ap = argparse.ArgumentParser(description="sb-web 安全管理面板")
+    ap.add_argument("-c", "--config", default=CONFIG_PATH)
+    ap.add_argument("--host", default=None)
+    ap.add_argument("--port", type=int, default=None)
+    a = ap.parse_args()
+    load_config(a.config)
+    host = a.host or CFG["host"]
+    port = a.port or int(CFG["port"])
+    if host != "127.0.0.1":
+        print("安全警告：面板仅允许绑定 127.0.0.1；已忽略指定的 host=%s" % host, file=sys.stderr)
+        host = "127.0.0.1"
+    AUDIT_PATH = CFG.get("audit_log", AUDIT_PATH)
+    srv = WebServer((host, port), Handler)
+    print("sb-web %s 已启动: http://%s:%d" % (VERSION, host, port))
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        srv.server_close()
+
+if __name__ == "__main__":
+    main()
