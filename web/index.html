@@ -146,7 +146,8 @@ input:focus,select:focus{outline:none;border-color:var(--cyan);box-shadow:0 0 0 
 /* ============================================================
    外壳 / 侧栏
    ============================================================ */
-.shell{display:grid;grid-template-columns:224px minmax(0,1fr);min-height:calc(100vh - 60px)}
+/* 布局居中：宽屏时左右留白相等，避免内容整体偏左 */
+.shell{display:grid;grid-template-columns:224px minmax(0,1fr);max-width:1724px;margin-inline:auto;min-height:calc(100vh - 60px)}
 .sidebar{border-right:1px solid var(--line);background:color-mix(in srgb,var(--bg-2) 70%,transparent);padding:22px 12px 16px;display:flex;flex-direction:column;position:sticky;top:60px;height:calc(100vh - 60px)}
 .side-tag{font:var(--fs-2xs) var(--mono);letter-spacing:.2em;color:var(--faint);padding:0 10px;margin-bottom:12px}
 .nav{display:flex;flex-direction:column;gap:3px}
@@ -175,7 +176,7 @@ input:focus,select:focus{outline:none;border-color:var(--cyan);box-shadow:0 0 0 
 /* ============================================================
    主区 / Hero
    ============================================================ */
-.main{min-width:0;padding:0 30px 50px;max-width:1500px;width:100%}
+.main{min-width:0;padding:0 30px 50px;width:100%}
 .hero{display:flex;align-items:center;justify-content:space-between;gap:20px;padding:32px 0 24px}
 .eyebrow{font:var(--fs-xs) var(--mono);letter-spacing:.24em;color:var(--cyan);display:flex;align-items:center;gap:9px;margin-bottom:8px}
 .eyebrow::before{content:"";width:20px;height:1px;background:var(--cyan)}
@@ -217,7 +218,8 @@ input:focus,select:focus{outline:none;border-color:var(--cyan);box-shadow:0 0 0 
 .panel-head h2 .idx{color:var(--cyan);border:1px solid color-mix(in srgb,var(--cyan) 35%,transparent);padding:2px 5px;font-size:var(--fs-2xs)}
 .panel-head h2 small{color:var(--faint);font-size:var(--fs-2xs);letter-spacing:.06em;font-weight:400}
 .panel-body{padding:20px}
-.split{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);gap:18px}
+/* 部署 / 事件双栏等宽，保持左右视觉对称 */
+.split{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}
 .split .panel{min-width:0}
 
 /* ============================================================
