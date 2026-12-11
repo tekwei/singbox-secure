@@ -79,7 +79,9 @@ body{
     linear-gradient(var(--grid-line) 1px,transparent 1px),
     linear-gradient(90deg,var(--grid-line) 1px,transparent 1px);
   background-size:auto,38px 38px,38px 38px;
-  -webkit-font-smoothing:antialiased;overflow-x:hidden;
+  -webkit-font-smoothing:antialiased;overflow-x:clip;
+  /* 不能用 overflow-x:hidden：它会把 body 变成滚动容器且高度撑满内容，
+     导致 window 无法滚动、导航锚点/滚动按钮全部失效。clip 不创建滚动容器。 */
 }
 body::after{
   content:"";position:fixed;inset:0;z-index:60;pointer-events:none;
@@ -262,6 +264,14 @@ code{font:var(--fs-sm) var(--mono);color:var(--text);background:var(--panel-3);b
 .fields .lbl{margin-bottom:5px}
 .hint{color:var(--faint);font-size:var(--fs-sm);margin-top:14px;padding-left:10px;border-left:2px solid var(--line-2);line-height:1.6}
 .deploy-foot{margin-top:16px;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.adv-row{margin-top:14px;display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.adv-check{display:flex;align-items:center;gap:8px;cursor:pointer;color:var(--muted);font:var(--fs-sm) var(--mono)}
+.adv-check input{width:auto;padding:0;accent-color:var(--cyan)}
+.raw-box{margin-top:10px;padding:12px;border:1px dashed var(--line-2);background:var(--bg-2)}
+.raw-box .hint{margin-top:8px}
+.head-ops{display:flex;align-items:center;gap:8px}
+.hide{display:none!important}
+#overview,#nodes,#deploy,#events,#terminal{scroll-margin-top:76px}
 
 /* ============================================================
    事件流
@@ -283,6 +293,13 @@ code{font:var(--fs-sm) var(--mono);color:var(--text);background:var(--panel-3);b
 .term-bar i:nth-child(2){background:var(--amber);box-shadow:none}
 .term-bar i:nth-child(3){background:var(--line-2);box-shadow:none}
 pre{margin:0;padding:14px;white-space:pre-wrap;word-break:break-all;font:var(--fs-sm)/1.65 var(--mono);max-height:250px;overflow:auto;color:var(--muted)}
+.term-cmd{display:flex;align-items:center;gap:8px;padding:10px 12px;border-top:1px solid var(--line);background:var(--panel-3)}
+.term-cmd .tc-prompt{color:var(--cyan);font:var(--fs-sm) var(--mono);white-space:nowrap}
+.term-cmd input{flex:1;min-width:0;padding:8px 11px;background:var(--bg);font:var(--fs-sm) var(--mono)}
+.term-cmd .btn{padding:8px 14px}
+.cmd-chips{display:flex;gap:7px;flex-wrap:wrap;margin-top:10px}
+.chip-btn{padding:5px 10px;border:1px solid var(--line);border-radius:2px;background:transparent;color:var(--muted);font:var(--fs-xs) var(--mono);cursor:pointer}
+.chip-btn:hover{border-color:var(--cyan);color:var(--cyan)}
 
 /* ============================================================
    页脚
@@ -442,20 +459,49 @@ pre{margin:0;padding:14px;white-space:pre-wrap;word-break:break-all;font:var(--f
           <div class="panel-body">
             <div id="proto-tabs" class="ptabs"></div>
             <div id="fields" class="fields"></div>
+            <div class="adv-row">
+              <label class="adv-check"><input type="checkbox" id="f-custom" onchange="toggleCustom()"> 高级：自定义原始参数</label>
+              <span class="chip" id="raw-hint"></span>
+            </div>
+            <div id="raw-box" class="raw-box hide">
+              <label class="lbl" for="f-raw">原始参数（协议名之后，空格分隔；留空项用 auto）</label>
+              <input id="f-raw" placeholder="例如：443 auto www.example.com">
+              <div class="hint">后端按协议严格校验参数个数与格式；非法输入会被拒绝，不会执行任何命令。</div>
+            </div>
             <div class="hint">TLS 类协议使用自签证书，客户端需开启 insecure / skip-cert-verify。</div>
             <div class="deploy-foot"><button class="btn" onclick="doAdd()">&gt; 执行部署</button><span class="chip" id="deploy-proto">REality</span></div>
           </div>
         </section>
 
         <section class="panel" id="events">
-          <div class="panel-head"><h2><span class="idx">04</span>事件流 <small>EVENT STREAM</small></h2><button class="btn ghost" onclick="loadEvents()">↻ 刷新</button></div>
+          <div class="panel-head"><h2><span class="idx">04</span>事件流 <small>EVENT STREAM</small></h2><div class="head-ops"><button class="btn ghost" onclick="loadEvents(true)">↻ 刷新</button><button class="btn ghost" onclick="clearEvents()" title="仅清空当前显示，不影响系统日志">⌫ 清空</button></div></div>
           <div class="panel-body"><div class="events" id="ev-body"><div class="ev-empty">加载中…</div></div></div>
         </section>
       </div>
 
       <section class="panel" id="terminal">
-        <div class="panel-head"><h2><span class="idx">05</span>输出终端 <small>OUTPUT</small></h2><button class="btn ghost" onclick="$('out').textContent='—'">清空</button></div>
-        <div class="panel-body"><div class="term"><div class="term-bar"><i></i><i></i><i></i><span>sb://output</span></div><pre id="out">—</pre></div></div>
+        <div class="panel-head"><h2><span class="idx">05</span>输出终端 <small>OUTPUT / CONSOLE</small></h2><button class="btn ghost" onclick="$('out').textContent='—';$('cmd-in').value=''">清空</button></div>
+        <div class="panel-body">
+          <div class="term">
+            <div class="term-bar"><i></i><i></i><i></i><span>sb://output</span></div>
+            <pre id="out">—</pre>
+            <div class="term-cmd">
+              <span class="tc-prompt">sb&gt;</span>
+              <input id="cmd-in" placeholder="输入白名单只读命令，回车执行" onkeydown="if(event.key==='Enter')runTerm()">
+              <button class="btn" onclick="runTerm()">执行</button>
+            </div>
+          </div>
+          <div class="cmd-chips">
+            <button class="chip-btn" onclick="quickCmd('check')">check</button>
+            <button class="chip-btn" onclick="quickCmd('status')">status</button>
+            <button class="chip-btn" onclick="quickCmd('list')">list</button>
+            <button class="chip-btn" onclick="quickCmd('logs 20')">logs 20</button>
+            <button class="chip-btn" onclick="quickCmd('backups')">backups</button>
+            <button class="chip-btn" onclick="quickCmd('version')">version</button>
+            <button class="chip-btn" onclick="quickCmd('help')">help</button>
+          </div>
+          <div class="hint">仅允许只读白名单命令：check / status / list / logs [1-1000] / backups / version / help / info &lt;name&gt; / url &lt;name&gt;。写操作请用上方表单，走二次确认。</div>
+        </div>
       </section>
 
       <footer class="foot">
@@ -478,7 +524,8 @@ pre{margin:0;padding:14px;white-space:pre-wrap;word-break:break-all;font:var(--f
 
 <script>
 'use strict';
-const S={token:'',rows:[],confirmFn:null,proto:'reality'};
+const S={token:'',rows:[],confirmFn:null,proto:'reality',evCleared:false};
+try{S.evCleared=sessionStorage.getItem('sb-ev-cleared')==='1';}catch(e){}
 const $=id=>document.getElementById(id);
 const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
@@ -616,7 +663,22 @@ function renderTabs(){
   ).join('');
   $('deploy-proto').textContent=(PLABEL[S.proto]||S.proto).toUpperCase();
 }
-function pickProto(p){S.proto=p;renderTabs();renderFields();}
+// 高级自定义：直接输入 sb add 协议名之后的参数，后端仍逐项严格校验
+const ARGHINT={
+  reality:'端口 UUID SNI（3 项）',
+  hy2:'端口 密码 域名/IP（3 项）',
+  ss:'端口 密钥 加密方式（3 项）',
+  tuic:'端口 UUID 域名/IP（3 项）',
+  trojan:'端口 密码 域名/IP（3 项）',
+  vmess:'端口 UUID 域名/IP 路径（4 项）',
+};
+function toggleCustom(){
+  const on=!!($('f-custom')&&$('f-custom').checked);
+  $('raw-box').classList.toggle('hide',!on);
+  $('fields').classList.toggle('hide',on);
+  if(on)$('raw-hint').textContent=ARGHINT[S.proto]||'';
+}
+function pickProto(p){S.proto=p;renderTabs();renderFields();toggleCustom();}
 function renderFields(){
   $('fields').innerHTML=FIELDS[S.proto].map(([k,l,v])=>
     '<div><label class="lbl" for="f-'+k+'">'+esc(l)+'</label>'+
@@ -625,14 +687,23 @@ function renderFields(){
       : '<input id="f-'+k+'" value="'+esc(v)+'">')+'</div>'
   ).join('');
 }
-function collectArgs(){return FIELDS[S.proto].map(([k])=>$('f-'+k).value.trim()||'auto');}
+function collectArgs(){
+  if($('f-custom')&&$('f-custom').checked){
+    return ($('f-raw').value||'').trim().split(/\s+/).filter(Boolean);
+  }
+  return FIELDS[S.proto].map(([k])=>$('f-'+k).value.trim()||'auto');
+}
 async function doAdd(){
   const proto=S.proto,args=collectArgs();
+  if(!args.length){show('请先填写参数',false);return;}
   openModal('确认部署 · '+esc(PLABEL[proto]||proto),
     '参数：<code>'+esc(args.join(' / '))+'</code><br>服务端将先备份，校验通过后重启。',
     async()=>{
-      try{await writeApi('add',[proto,...args]);show('节点部署成功',true);await loadList();await loadSystem();}
-      catch(err){show(err.message,false);}
+      try{
+        const j=await writeApi('add',[proto,...args]);
+        $('out').textContent='[add '+proto+']\n'+(j.data?.stdout||'部署成功');
+        show('节点部署成功',true);await loadList();await loadSystem();
+      }catch(err){show(err.message,false);}
     },'执行部署');
 }
 
@@ -704,7 +775,9 @@ async function editConfig(name){
     const j=await api('info',{method:'POST',body:{args:[name]}});
     const d=JSON.parse((j.data?.text||j.data?.stdout||'{}').trim());
     const p=d.protocol||'';
-    let h=fieldHtml('port','端口',d.port);
+    // 标识字段：小写字母/数字/连字符，1-32 位（与后端 _tag / CLI check_tag 一致）
+    let h=fieldHtml('name','标识 / TAG',d.tag||name);
+    h+=fieldHtml('port','端口',d.port);
     if(['reality','tuic','vmess'].indexOf(p)>=0) h+=fieldHtml('id','UUID / ID',d.uuid);
     if(['hy2','ss','tuic','trojan'].indexOf(p)>=0) h+=fieldHtml('pass','密码 / 密钥',null,'password',true);
     if(p==='ss') h+=selectHtml('method','加密方式',d.method,
@@ -713,7 +786,7 @@ async function editConfig(name){
     if(p==='vmess') h+=fieldHtml('path','路径',d.path);
     openModal('编辑节点 / '+esc(name),
       '<div class="edit-grid">'+h+'</div>'+
-      '<div class="hint">仅提交变化项；每项独立备份，check 通过后重启。密码留空表示不修改，填 auto 自动生成。</div>',
+      '<div class="hint">仅提交变化项；每项独立备份，check 通过后重启。密码留空表示不修改，填 auto 自动生成。标识仅小写字母/数字/连字符（1-32 位），改标识会同步重命名文件与 inbound tag。</div>',
       async()=>{
         const changes=[];
         document.querySelectorAll('[data-edit]').forEach(el=>{
@@ -729,10 +802,24 @@ async function editConfig(name){
           const i=changes.findIndex(c=>c[0]==='pass');
           if(i>=0)changes.splice(i,1);
         }
+        const all=changes.slice();
+        const total=all.length;
+        // 顺序很重要：改端口会把标识变成 <协议>-<新端口>，改名必须排在其后并以新标识为准
+        const take=opt=>{const i=changes.findIndex(c=>c[0]===opt);return i<0?null:changes.splice(i,1)[0];};
+        const nameChange=take('name'), portChange=take('port');
         try{
           for(const [opt,val] of changes) await writeApi('change',[name,opt,val]);
-          $('out').textContent='[编辑] '+name+'\n'+changes.map(c=>c[0]+' -> '+c[1]).join('\n');
-          show('已保存 '+changes.length+' 项',true);
+          let cur=name;
+          if(portChange){
+            await writeApi('change',[cur,'port',portChange[1]]);
+            cur=(p||d.protocol||'')+'-'+portChange[1];
+          }
+          if(nameChange){
+            await writeApi('change',[cur,'name',nameChange[1]]);
+            cur=nameChange[1];
+          }
+          $('out').textContent='[编辑] '+name+'\n'+all.map(c=>c[0]+' -> '+c[1]).join('\n')+'\n最终标识：'+cur;
+          show('已保存 '+total+' 项',true);
           await loadList();
         }catch(err){show(err.message,false);}
       },'保存修改');
@@ -755,7 +842,19 @@ async function act(action,quiet){
 }
 
 /* ---------- 事件流 ---------- */
-async function loadEvents(){
+function evClearedView(){
+  $('ev-body').innerHTML='<div class="ev-empty">事件流已清空 · 点击「刷新」重新载入</div>';
+}
+function clearEvents(){
+  S.evCleared=true;
+  try{sessionStorage.setItem('sb-ev-cleared','1');}catch(e){}
+  evClearedView();
+  show('已清空当前事件显示（不影响系统日志）',true);
+}
+async function loadEvents(force){
+  if(!force&&S.evCleared){evClearedView();return;}
+  S.evCleared=false;
+  try{sessionStorage.removeItem('sb-ev-cleared');}catch(e){}
   try{
     const j=await api('log');
     const lines=(j.data?.text||j.data?.stdout||'').split('\n').map(s=>s.trim()).filter(Boolean).slice(-16);
@@ -785,16 +884,61 @@ function openModal(title,body,fn,okLabel){
 function closeModal(){$('modal').classList.remove('on');S.confirmFn=null;}
 $('m-ok').onclick=async()=>{const f=S.confirmFn;closeModal();if(f)await f();};
 
-/* ---------- 导航高亮 ---------- */
-document.querySelectorAll('.nav a').forEach(a=>{
-  a.addEventListener('click',()=>{
-    document.querySelectorAll('.nav a').forEach(x=>x.classList.remove('on'));
-    a.classList.add('on');
+/* ---------- 输出终端：只读白名单命令 ---------- */
+function quickCmd(c){$('cmd-in').value=c;runTerm();}
+async function runTerm(){
+  const raw=($('cmd-in').value||'').trim();
+  if(!raw){show('请输入命令',false);return;}
+  const args=raw.split(/\s+/);
+  $('out').textContent='sb> '+raw+'\n执行中…';
+  try{
+    const j=await api('run',{method:'POST',body:{args}});
+    const t=(j.data?.text||j.data?.stdout||'').trim();
+    $('out').textContent='sb> '+raw+'\n'+(t||'(命令已执行，无输出)');
+  }catch(e){
+    $('out').textContent='sb> '+raw+'\n[ERROR] '+e.message;
+    show(e.message,false);
+  }
+}
+
+/* ---------- 导航跳转与高亮 ---------- */
+const NAV_LINKS=[...document.querySelectorAll('.nav a')];
+function setNav(id){NAV_LINKS.forEach(a=>a.classList.toggle('on',a.getAttribute('href')==='#'+id));}
+function goSection(id,updateHash){
+  const el=document.getElementById(id);
+  if(!el)return;
+  // 用 instant：部分浏览器在 overflow 容器下 smooth 锚点滚动不生效， instant 保证点击必有响应
+  el.scrollIntoView({behavior:'instant',block:'start'});
+  setNav(id);
+  if(updateHash!==false){try{history.replaceState(null,'','#'+id);}catch(e){}}
+}
+NAV_LINKS.forEach(a=>a.addEventListener('click',e=>{
+  e.preventDefault();
+  goSection(a.getAttribute('href').slice(1));
+}));
+// 手动滚动时同步高亮
+let navTicking=false;
+window.addEventListener('scroll',()=>{
+  if(navTicking)return;
+  navTicking=true;
+  requestAnimationFrame(()=>{
+    navTicking=false;
+    const y=window.scrollY+120;
+    let cur=NAV_LINKS.length?NAV_LINKS[0].getAttribute('href').slice(1):'overview';
+    for(const a of NAV_LINKS){
+      const id=a.getAttribute('href').slice(1),el=document.getElementById(id);
+      if(el&&el.getBoundingClientRect().top+window.scrollY<=y)cur=id;
+    }
+    setNav(cur);
   });
-});
+},{passive:true});
 
 /* ---------- 初始化 ---------- */
-renderTabs();renderFields();
+renderTabs();renderFields();toggleCustom();
+window.addEventListener('load',()=>{
+  const id=location.hash.replace(/^#/,'');
+  if(id)setTimeout(()=>goSection(id,false),80);
+});
 fetch('/api/session',{credentials:'same-origin'}).then(r=>r.json()).then(j=>{
   if(j.authenticated){$('login').classList.add('hide');$('app').classList.remove('hide');boot();}
 }).catch(()=>{});

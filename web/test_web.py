@@ -250,6 +250,30 @@ check("非法 Content-Length 返回 400", st_bad == 400, st_bad)
 st_big = raw_post("/api/check", "99999", b"{}")
 check("超大请求体返回 413", st_big == 413, st_big)
 
+# ---------- Web 端增强：标识重命名 + 终端只读白名单 ----------
+st, j = req("/api/change", {"args": ["vmess-11443", "name", "my-node"]})
+if st == 428:
+    st, j = req("/api/change", {"args": ["vmess-11443", "name", "my-node"],
+                                "confirm": j.get("confirm_token", "")})
+check("change name 合法标识被接受", st == 200, (st, j))
+check("change name 调用参数正确",
+      "change vmess-11443 name my-node" in open(call_log, encoding="utf-8").read())
+for bad in ("Bad_Name", "has.dot", "-lead", "x" * 33, "中文"):
+    st, j = req("/api/change", {"args": ["vmess-11443", "name", bad]})
+    check("change name 拒绝非法标识 %s" % bad[:10], st == 400, (st, j))
+
+st, j = req("/api/run", {"args": ["check"]})
+check("终端 check 可执行", st == 200 and "OK" in str(j), (st, j))
+st, j = req("/api/run", {"args": ["version"]})
+check("终端 version 可执行", st == 200, (st, j))
+st, j = req("/api/run", {"args": ["logs", "20"]})
+check("终端 logs 20 可执行", st == 200, (st, j))
+for bad_args in ([], ["logs", "0"], ["logs", "1001"], ["logs", "abc"],
+                 ["del", "ss-8388"], ["add", "ss", "auto"], ["run", "check"],
+                 ["change", "x", "name", "y"], ["info", "../etc/passwd"], ["status", "extra"]):
+    st, j = req("/api/run", {"args": bad_args})
+    check("终端拒绝越界命令 %s" % " ".join(bad_args)[:24], st == 400, (st, j))
+
 # 退出登录
 st, j = req("/api/logout")
 check("退出登录", st == 200)

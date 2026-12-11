@@ -275,5 +275,47 @@ else
   printf 'FAIL  回滚未恢复旧 tag/文件名\n'; ((fail++))
 fi
 
+printf '\n=== 11. Web 端增强：标识重命名 ===\n'
+run "重命名：新增 trojan" "$SBX/sb" add trojan 21601 auto 203.0.113.20
+run "重命名：change name" "$SBX/sb" change trojan-21601 name trojan-alias
+if [[ -f $SBX/meta/trojan-alias.json && -f $SBX/inbounds/trojan-alias.json && \
+      ! -e $SBX/meta/trojan-21601.json && ! -e $SBX/inbounds/trojan-21601.json ]]; then
+  t1=$(jq -r .tag "$SBX/meta/trojan-alias.json" 2>/dev/null)
+  t2=$(jq -r '.inbounds[]|select(.tag=="trojan-alias")|.tag' "$SBX/config.json" 2>/dev/null | head -1)
+  if [[ $t1 == trojan-alias && $t2 == trojan-alias ]]; then
+    printf 'PASS  重命名同步 meta/inbound/config 的 tag\n'; ((pass++))
+  else
+    printf 'FAIL  重命名后 tag 不一致: meta=%s inbound=%s\n' "$t1" "$t2"; ((fail++))
+  fi
+else
+  printf 'FAIL  重命名未正确迁移文件\n'; ((fail++))
+fi
+bad_out=$("$SBX/sb" change trojan-alias name 'Bad_Name' 2>&1 || true)
+grep -q '名称非法' <<<"$bad_out" && { printf 'PASS  非法标识被拒绝\n'; ((pass++)); } || { printf 'FAIL  非法标识未被拒绝\n'; ((fail++)); }
+auto_out=$("$SBX/sb" change trojan-alias name auto 2>&1 || true)
+grep -q '不支持 auto' <<<"$auto_out" && { printf 'PASS  name=auto 被拒绝\n'; ((pass++)); } || { printf 'FAIL  name=auto 未被拒绝\n'; ((fail++)); }
+run "重命名冲突：新增第二条" "$SBX/sb" add trojan 21602 auto 203.0.113.21
+dup_out=$("$SBX/sb" change trojan-21602 name trojan-alias 2>&1 || true)
+if grep -q '目标名称已存在' <<<"$dup_out" && [[ -f $SBX/meta/trojan-21602.json && -f $SBX/meta/trojan-alias.json ]]; then
+  printf 'PASS  重命名冲突拒绝且无副作用\n'; ((pass++))
+else
+  printf 'FAIL  重命名冲突未拒绝: %s\n' "$dup_out"; ((fail++))
+fi
+run "重命名回滚：改名" "$SBX/sb" change trojan-alias name trojan-restored
+run "重命名回滚：执行回滚" "$SBX/sb" rollback --force
+if [[ -f $SBX/meta/trojan-alias.json && ! -e $SBX/meta/trojan-restored.json ]]; then
+  printf 'PASS  重命名可回滚\n'; ((pass++))
+else
+  printf 'FAIL  重命名回滚失败\n'; ((fail++))
+fi
+# 输出终端依托的只读白名单命令必须真实可用
+for c in version help list backups check status; do
+  if "$SBX/sb" "$c" >/dev/null 2>&1; then
+    printf 'PASS  终端白名单命令 %s 可用\n' "$c"; ((pass++))
+  else
+    printf 'FAIL  终端白名单命令 %s 不可用\n' "$c"; ((fail++))
+  fi
+done
+
 printf '\n结果：PASS=%d FAIL=%d\n' "$pass" "$fail"
 exit $((fail>0))

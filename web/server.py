@@ -87,6 +87,26 @@ def _secret(v):
 def _name(v):
     return isinstance(v, str) and bool(re.fullmatch(r"[A-Za-z0-9.\-]+", v)) and len(v) <= 64
 
+def _tag(v):
+    # 与 CLI 的 check_tag/valid_tag 严格一致：小写字母或数字开头，仅小写字母/数字/连字符，1-32 位。
+    # 重命名标识必须过这一关，否则 CLI 会拒绝导致 502。
+    return isinstance(v, str) and bool(re.fullmatch(r"[a-z0-9][a-z0-9-]{0,31}", v))
+
+def _logn(v):
+    return isinstance(v, str) and v.isdigit() and 1 <= int(v) <= 1000
+
+def _term_args(a):
+    """输出终端的只读白名单：绝不允许写操作或未列入的子命令。"""
+    if not a or a[0] not in ("check", "status", "list", "logs", "backups",
+                             "version", "help", "info", "url"):
+        return False
+    cmd, rest = a[0], a[1:]
+    if cmd == "logs":
+        return len(rest) == 1 and _logn(rest[0])
+    if cmd in ("info", "url"):
+        return len(rest) == 1 and _name(rest[0])
+    return len(rest) == 0
+
 def _change_value(opt, v):
     if not isinstance(v, str) or len(v) > 256 or "\x00" in v:
         return False
@@ -104,6 +124,8 @@ def _change_value(opt, v):
         return v == "auto" or _path(v)
     if opt == "method":
         return v in ("auto", "2022-blake3-aes-128-gcm", "2022-blake3-aes-256-gcm")
+    if opt == "name":
+        return _tag(v)
     return False
 
 # 路由: name -> (verify(args), write?)
@@ -122,8 +144,9 @@ ROUTES = {
                  PROTOCOL_ARGS[a[0]][1](a[1:]), True),
     "del":      (lambda a: len(a) == 1 and _name(a[0]), True),
     "change":   (lambda a: len(a) == 3 and _name(a[0]) and
-                 a[1] in ("port", "id", "pass", "host", "path", "method") and
+                 a[1] in ("port", "id", "pass", "host", "path", "method", "name") and
                  _change_value(a[1], a[2]), True),
+    "run":      (_term_args, False),  # 只读命令白名单，供输出终端使用
 }
 
 # ---------- 全局状态 ----------
@@ -479,7 +502,10 @@ class Handler(BaseHTTPRequestHandler):
         if action == "list":
             data = list_configs()
             return self.send_json(200, {"ok": True, "data": data})
-        if action == "log":
+        if action == "run":
+            # 输出终端：argv 已通过 _term_args 白名单，直接作为 sb 参数数组执行
+            rc, out, err = run_sb(argv, timeout=15)
+        elif action == "log":
             # sb log 带 -f 会永久阻塞，8s 超时后必然返回错误；
             # 改用非 follow 的 sb logs，取最近 100 行。
             rc, out, err = run_sb(["logs", "100"], timeout=8)
@@ -494,7 +520,7 @@ class Handler(BaseHTTPRequestHandler):
         if not ok:
             return self.send_json(502, {"ok": False, "error": (err or out or "命令失败").strip()[-2000:]})
         data = {"stdout": out.strip(), "stderr": err.strip()}
-        if action in ("info", "url", "qr", "status", "check", "backups", "change"):
+        if action in ("info", "url", "qr", "status", "check", "backups", "change", "run"):
             data["text"] = out.strip()
         return self.send_json(200, {"ok": True, "data": data})
 

@@ -151,7 +151,7 @@ interactive_menu() {
   7) info            查看配置详情
   8) url             输出分享链接
   9) qr              生成二维码
- 10) change          修改配置参数
+ 10) change          修改配置参数（含 name 重命名标识）
  11) del             删除配置（先备份）
  12) backup          创建备份
  13) backups         列出备份
@@ -192,7 +192,7 @@ EOF
         argv+=("$(prompt_name "")") ;;
       10)
         argv+=("$(prompt_name "")")
-        printf '变更项 (port/id/pass/host/path/method): ' >&2
+        printf '变更项 (port/id/pass/host/path/method/name): ' >&2
         IFS= read -r extra || return 0
         [[ -n $extra ]] || { warn "已取消"; continue; }
         argv+=("$extra")
@@ -338,8 +338,9 @@ apply_change() {
   local mf=$1 inf=$2 opt=$3 val=$4 newtag=${5:-}
   local p; p=$(jq -r .protocol "$mf")
   # 审查 P3：端口变更后 tag/文件名必须跟着新端口走，否则按 tag 或端口检索会错位。
+  # 标识重命名（name）同样复用这套改名/回滚机制。
   local dst_inf=$inf dst_mf=$mf
-  if [[ -n $newtag && $opt == port ]]; then
+  if [[ -n $newtag && ( $opt == port || $opt == name ) ]]; then
     dst_inf=$INDIR/$newtag.json
     dst_mf=$MDIR/$newtag.json
   fi
@@ -395,7 +396,12 @@ apply_change() {
       jq --arg m "$val" --arg p "$np" '.method=$m | .password=$p' "$inf" > "$t1"
       jq --arg m "$val" --arg p "$np" '.method=$m | .pass=$p' "$mf" > "$t2"
       ;;
-    *) die "不支持的变更项：$opt（port/id/pass/host/path/method）" ;;
+    name)
+      # 仅重命名标识：内容保持不变，tag 由下方统一写入新文件
+      cp -f "$inf" "$t1"
+      cp -f "$mf" "$t2"
+      ;;
+    *) die "不支持的变更项：$opt（port/id/pass/host/path/method/name）" ;;
   esac
   # 同步 inbound / meta 内的 tag 字段，再原子落到（可能改名的）目标文件
   if [[ $dst_inf != "$inf" ]]; then
@@ -411,7 +417,7 @@ apply_change() {
 
 cmd_change() {
   local key=${1:-} opt=${2:-} val=${3:-auto}
-  [[ -n $key && -n $opt ]] || die "用法：sb change <name> <port|id|pass|host|path|method> <值|auto>"
+  [[ -n $key && -n $opt ]] || die "用法：sb change <name> <port|id|pass|host|path|method|name> <值|auto>"
   local mf; mf=$(pick_meta "$key")
   local tag; tag=$(jq -r .tag "$mf")
   local inf="$INDIR/$tag.json"
@@ -435,6 +441,7 @@ cmd_change() {
       path) val=$(auto_val path) ;;
       host) val=$(jq -r '.host // .sni' "$mf") ;;
       method) val=$(jq -r .method "$mf") ;;
+      name) die "name 需要显式指定新标识，不支持 auto" ;;
     esac
   fi
   # 审查 P3：改端口时提前校验目标名称/端口占用（此时尚未写盘，失败零副作用）
@@ -453,6 +460,12 @@ cmd_change() {
       fp=$(jq -r '.port // ""' "$fm" 2>/dev/null)
       [[ $fp == "$np" ]] && die "端口 $np 已被配置 $(basename "$fm" .json) 占用"
     done
+  elif [[ $opt == name ]]; then
+    # 标识重命名：校验合法性、目标占用；仍在 with_transaction 内，失败可回滚。
+    check_tag "$val"
+    newtag=$val
+    [[ $newtag != "$tag" ]] || die "新标识与当前标识相同：$tag"
+    [[ -e $INDIR/$newtag.json || -e $MDIR/$newtag.json ]] && die "目标名称已存在：$newtag（请先 del）"
   fi
   # 敏感变更只记录"已变更"，绝不把新密码/密钥写进日志（含 journald/审计）
   case $opt in
@@ -598,6 +611,14 @@ cmd_rollback(){
 
 # ---------- 服务 ----------
 cmd_log()    { journalctl -u "$SERVICE" -f -n 100 --no-pager; }
+# 只读列出已配置节点：tag / 协议 / 端口 / 主机（供终端与脚本使用）
+cmd_list() {
+  local mf
+  for mf in "$MDIR"/*.json; do
+    [[ -f $mf ]] || continue
+    jq -r '[.tag, .protocol, (.port|tostring), (.host // .sni // "")] | @tsv' "$mf" 2>/dev/null
+  done
+}
 cmd_status() { service_status; }
 cmd_start()  { service_start; ok "已启动"; }
 cmd_stop()   { service_stop; ok "已停止"; }
@@ -677,11 +698,11 @@ sb v$VERSION  (安全优先的 sing-box 管理 CLI)
   sb card [name]              详情卡：字段对齐 + 高亮（交互终端）
   sb url  [name]              仅输出客户端链接（供脚本/二维码使用）
   sb qr   [name]              二维码（需 qrencode）
-  sb change <name> <opt> <值|auto>   修改 port/id/pass/host/path/method（port 会同步重命名 tag/文件）
+  sb change <name> <opt> <值|auto>   修改 port/id/pass/host/path/method/name（port/name 会同步重命名 tag/文件）
   sb del <name>               删除（需确认；先备份）
   sb backup | backups | rollback [id]  备份 / 列表 / 回滚
 
-  sb status | log | logs [行数] | check | start | stop | restart
+  sb status | list | log | logs [行数] | check | start | stop | restart
   sb gen <协议> [参数...]       只输出生成的 JSON，不落盘、不重启
   sb bin <子命令> [参数...]     白名单透传原生命令（禁止 run）
   sb bbr                      启用 BBR（需确认）
@@ -700,7 +721,7 @@ sb v$VERSION  (安全优先的 sing-box 管理 CLI)
    7) info            查看配置详情（元数据）
    8) url             输出客户端分享链接
    9) qr              生成终端二维码（需 qrencode）
-  10) change          修改配置参数（port 会同步重命名 tag/文件名）
+  10) change          修改配置参数（port/name 同步重命名 tag/文件名）
   11) del             删除配置（先备份，需确认）
   12) backup          立即创建配置备份
   13) backups         列出所有备份
@@ -757,6 +778,7 @@ dispatch() {
     log) cmd_log ;;
     logs) shift; cmd_logs "$@" ;;
     s|status) cmd_status ;;
+    ls|list) cmd_list ;;
     start|stop|restart) "cmd_$1" ;;
     check|t|test) cmd_check ;;
     bbr) cmd_bbr ;;
