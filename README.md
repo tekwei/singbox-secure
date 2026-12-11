@@ -14,7 +14,19 @@
 
 ## 安装
 
-需要 root 权限：
+需要 root 权限。一行命令安装：
+
+```bash
+bash <(wget -qO- https://raw.githubusercontent.com/tekwei/singbox-secure/main/bootstrap.sh)
+```
+
+或：
+
+```bash
+bash <(curl -fsSL https://raw.githubusercontent.com/tekwei/singbox-secure/main/bootstrap.sh)
+```
+
+也可以下载源码后安装：
 
 ```bash
 git clone https://github.com/tekwei/singbox-secure.git
@@ -22,7 +34,7 @@ cd singbox-secure
 sudo bash install.sh
 ```
 
-也可用 Release 里的压缩包，解压后执行 `install.sh`。指定版本或离线安装见 [INSTALL.md](INSTALL.md)。
+一行命令版会下载固定提交的源码包，校验 `sb` 与 `install.sh` 的 SHA256 后再执行安装。指定版本或离线安装见 [INSTALL.md](INSTALL.md)。
 
 ## 快速开始
 
