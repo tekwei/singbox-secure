@@ -50,6 +50,10 @@ onekey.sh [-v VERSION] [--reset-web-password] [-h|--help]
 |---|---|
 | `-v, --version VERSION` | 指定 sing-box 核心版本，透传给 `install.sh`。**必须带 `v` 前缀**，例如 `-v v1.14.9`；省略则自动安装 latest |
 | `--reset-web-password` | 即使 `web.json` 已存在，也重新生成面板密码（旧密码立即失效） |
+| `--web-public` | 开启公网 HTTPS 模式（自签证书 + IP 白名单）。**必须至少配一条 `--web-allow`** |
+| `--web-allow CIDR` | 公网来源 IP 白名单，可多次；如 `--web-allow 1.2.3.4/32`。强烈建议只填你自己的 IP |
+| `--web-ip IP` | 写入证书 SAN 的公网 IP，可多次；缺省自动探测 |
+| `--web-domain DOMAIN` | 写入证书 SAN 的域名，可多次 |
 | `-h, --help` | 打印帮助并退出，不执行安装 |
 
 示例：
@@ -60,6 +64,10 @@ bash <(curl -fsSL https://github.com/tekwei/singbox-secure/raw/main/onekey.sh) -
 
 # 重置面板密码（忘记密码时）
 bash <(curl -fsSL https://github.com/tekwei/singbox-secure/raw/main/onekey.sh) --reset-web-password
+
+# 公网 HTTPS 访问（把 1.2.3.4 换成你自己的公网 IP）
+bash <(curl -fsSL https://github.com/tekwei/singbox-secure/raw/main/onekey.sh) \
+  --web-public --web-allow 1.2.3.4/32 --web-ip 1.2.3.4
 
 # 只看帮助
 bash <(curl -fsSL https://github.com/tekwei/singbox-secure/raw/main/onekey.sh) --help
@@ -77,8 +85,9 @@ bash <(curl -fsSL https://github.com/tekwei/singbox-secure/raw/main/onekey.sh) -
 2. **安装核心与 CLI**：调用 `install.sh`，从 GitHub Releases 下载 sing-box 并用 `asset.digest` 做第二次 SHA256 校验；安装 `/usr/local/bin/sb`、`/etc/sing-box/` 目录树及数字快捷键入口 `1`–`29`。
 3. **初始化 Web 面板密码**：生成 20 位纯字母数字随机密码，用 PBKDF2（20 万次迭代）写入 `/etc/sing-box/web.json`（权限 600）。
 4. **安装并启动服务**：部署 `sb-web.service`，`daemon-reload`，设置 `sing-box`、`sb-web` 开机自启并重启。
-5. **终检**：核对 `sing-box version`、`sing-box check`、两个服务是否 `active`、以及 `http://127.0.0.1:8090/api/health` 是否返回正常。任一项失败脚本即报错退出。
-6. **汇总输出**：打印版本、面板地址、密码与 SSH 隧道命令。
+4b. **公网模式（可选）**：仅在传 `--web-public` 时执行。用 openssl 签发含公网 IP 的自签证书（SAN 含 `--ip`/`--domain`），写入 `allow_cidrs` 白名单，切换绑定为 `0.0.0.0` 并重启 `sb-web`；若启动失败自动回滚到安全的本机模式。
+5. **终检**：核对 `sing-box version`、`sing-box check`、两个服务是否 `active`、以及健康检查是否返回正常（本机模式走 `http://127.0.0.1`，公网模式走 `https://127.0.0.1` 并仅在本机自检时跳过证书校验）。任一项失败脚本即报错退出。
+6. **汇总输出**：打印版本、面板地址、密码与访问方式（本机模式给 SSH 隧道命令，公网模式给 https 地址与白名单）。
 
 ---
 
@@ -107,6 +116,30 @@ ssh -L 8090:127.0.0.1:8090 root@你的VPS
 ```
 
 保持隧道窗口打开，浏览器访问 <http://127.0.0.1:8090>，输入第 5 节的密码登录。
+
+### 6.1 公网直接访问（可选，--web-public）
+
+若安装时传了 `--web-public`，面板改为 `0.0.0.0` 监听 + 自签 HTTPS + IP 白名单，无需 SSH 隧道：
+
+```text
+Web 面板：公网 HTTPS（自签证书 + IP 白名单 1 条）
+  证书：/etc/sing-box/certs/web.crt
+  白名单：1.2.3.4/32
+  访问：https://你的VPS公网IP:8090
+  提醒：务必在云安全组/防火墙仅放行你自己的 IP 访问 8090 端口
+```
+
+浏览器会提示自签证书警告，属正常现象，核对证书信息后继续。安装后管理白名单：
+
+```bash
+sudo sb web allow add 5.6.7.8/32      # 增加来源 IP
+sudo sb web allow list                # 查看当前白名单
+sudo sb web allow remove 5.6.7.8/32   # 移除来源
+sudo sb web public disable            # 关闭公网，收回 127.0.0.1
+sudo systemctl restart sb-web         # 每次变更后重启生效
+```
+
+**安全边界：** 面板可执行 `add/del/change` 写操作，等价于代理服务完整控制权。公网模式的安全依赖 IP 白名单（只放行你的 IP）与 HTTPS（防口令窃听）两点。若你的宽带 IP 会变动，需同步更新白名单，否则会被自己锁在外面。安全要求高的场景建议改用 Cloudflare Tunnel（源站零端口暴露）。
 
 ---
 

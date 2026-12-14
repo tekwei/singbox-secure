@@ -93,6 +93,39 @@ ssh -L 8090:127.0.0.1:8090 user@你的VPS
 
 然后打开 <http://127.0.0.1:8090>。面板可查看节点列表、链接和二维码，也能调用与 CLI 相同的变更逻辑。
 
+### 公网直接访问（无 SSH 隧道）
+
+默认面板只绑定 `127.0.0.1`，这是最安全的模式。若必须从公网直接访问，用公网模式：**自签 HTTPS + 来源 IP 白名单，二者缺一不可，缺任一项服务拒绝启动**。
+
+一键安装时开启（把 `1.2.3.4` 换成你自己的公网 IP）：
+
+```bash
+bash <(wget -qO- https://github.com/tekwei/singbox-secure/raw/main/onekey.sh) \
+  --web-public --web-allow 1.2.3.4/32 --web-ip 1.2.3.4
+```
+
+已安装后再开启：
+
+```bash
+sudo sb web public enable --allow 1.2.3.4/32 --ip 1.2.3.4
+sudo systemctl restart sb-web
+# 放行云安全组/VPS 防火墙的 8090/tcp，仅对你自己的 IP 开放
+```
+
+管理白名单 / 关闭公网：
+
+```bash
+sudo sb web allow add 5.6.7.8/32      # 增加来源
+sudo sb web allow list                # 查看白名单
+sudo sb web allow remove 5.6.7.8/32   # 移除来源
+sudo sb web public disable            # 收回 127.0.0.1
+sudo systemctl restart sb-web
+```
+
+浏览器访问 `https://你的VPS公网IP:8090`，自签证书会有安全警告，属于正常现象。
+
+**风险提示（务必阅读）：** 面板可执行 `add/del/change` 等写操作，等价于代理服务的完整控制权。公网模式的安全边界依赖两点：①IP 白名单只放行你的 IP；②HTTPS 防止口令被窃听。若宽带 IP 会变动，需同步更新白名单；更稳妥的做法是使用 Cloudflare Tunnel 等零暴露方案（源站不开端口）。
+
 ## 目录与文档
 
 - 安装目录：`/etc/sing-box/`（`config.json`、`inbounds/`、`meta/`、`certs/`、`backups/`）。

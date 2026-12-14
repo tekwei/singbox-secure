@@ -664,13 +664,21 @@ cmd_update() {
 }
 
 cmd_web() {
-  local sub=${1:-start}
+  local sub=${1:-start}; shift || true
   [[ -f $SBDIR/web/server.py ]] || die "Web 面板未安装"
   have_cmd python3 || die "缺少 python3"
   case $sub in
-    setup)  python3 "$SBDIR/web/setup.py" ;;
-    start)  python3 "$SBDIR/web/server.py" ;;
-    *) die "用法：sb web [setup|start]" ;;
+    setup)  python3 "$SBDIR/web/setup.py" "$@" ;;
+    start)  python3 "$SBDIR/web/server.py" "$@" ;;
+    public|allow)
+      [[ -f $SBDIR/web/public.py ]] || die "缺少公网配置工具 public.py，请更新到最新版"
+      if [[ $sub == public ]]; then
+        python3 "$SBDIR/web/public.py" "$@"
+      else
+        python3 "$SBDIR/web/public.py" allow "$@"
+      fi
+      ;;
+    *) die "用法：sb web [setup|start|public|allow]" ;;
   esac
 }
 
@@ -708,7 +716,10 @@ sb v$VERSION  (安全优先的 sing-box 管理 CLI)
   sb bbr                      启用 BBR（需确认）
   sb update                   更新核心与脚本
   sb web setup                初始化 Web 面板密码
-  sb web start                启动 Web 面板（127.0.0.1:8090）
+  sb web start                启动 Web 面板（本机默认 127.0.0.1:8090）
+  sb web public enable        开启公网 HTTPS（需 --allow CIDR，可选 --ip/--domain）
+  sb web public disable       关闭公网，收回 127.0.0.1
+  sb web allow add|remove|list  管理公网来源 IP 白名单
   sb uninstall                卸载（需输入 DELETE）
 
 数字快捷键（直接敲数字即可，如「3」或「3 19443 auto」；加 sb 前缀也可）：

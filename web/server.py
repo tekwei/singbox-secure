@@ -16,10 +16,12 @@ import argparse
 import hashlib
 import hmac
 import http.cookies
+import ipaddress
 import json
 import os
 import re
 import secrets
+import ssl
 import subprocess
 import sys
 import threading
@@ -156,10 +158,42 @@ STATE_LOCK = threading.Lock()
 CFG = {}
 SB_BIN = SB
 META_DIR = "/etc/sing-box/meta"
+# 公网模式（host != 127.0.0.1）的传输与来源约束，均由配置驱动，默认关闭。
+TLS_ENABLED = False           # 是否启用 HTTPS（证书+密钥齐全且 host 为公网时置真）
+ALLOW_NETS = []               # ipaddress.ip_network 对象列表；空表示仅本机模式
 # 每次启动随机：确认令牌无法被客户端自行推导，且绑定当前会话
 SERVER_SECRET = secrets.token_hex(32)
 
-def audit(action, detail, ok):
+
+def parse_cidrs(values):
+    """把字符串列表解析为 ip_network 对象；非法条目直接丢弃。"""
+    nets = []
+    if not isinstance(values, list):
+        return nets
+    for v in values:
+        if not isinstance(v, str):
+            continue
+        v = v.strip()
+        if not v:
+            continue
+        try:
+            nets.append(ipaddress.ip_network(v, strict=False))
+        except ValueError:
+            continue
+    return nets
+
+
+def ip_allowed(ip):
+    """来源 IP 白名单判定。空列表=拒绝所有非本机来源（fail-closed）。"""
+    if not ALLOW_NETS:
+        return False
+    try:
+        addr = ipaddress.ip_address(ip)
+    except ValueError:
+        return False
+    return any(addr in net for net in ALLOW_NETS)
+
+def audit(action, detail, ok, remote="127.0.0.1"):
     d = dict(detail)
     # 审计绝不能落明文密码：hy2/ss/trojan 的第 3 个参数是密码/密钥
     args = d.get("args")
@@ -177,7 +211,7 @@ def audit(action, detail, ok):
         "action": action,
         "detail": d,
         "ok": ok,
-        "remote": "127.0.0.1",
+        "remote": remote,
     }, ensure_ascii=False)
     try:
         # 显式 0600：避免依赖 umask 导致其他本机用户可读审计日志
@@ -188,7 +222,7 @@ def audit(action, detail, ok):
         pass
 
 def load_config(path):
-    global CFG, SB_BIN, SESSION_TTL, MAX_FAILED, META_DIR
+    global CFG, SB_BIN, SESSION_TTL, MAX_FAILED, META_DIR, ALLOW_NETS
     with open(path, encoding="utf-8") as f:
         CFG = json.load(f)
     cfg_dir = os.path.dirname(os.path.abspath(path))
@@ -199,6 +233,7 @@ def load_config(path):
     MAX_FAILED = int(CFG["max_failed"])
     SB_BIN = CFG["sb_bin"]
     META_DIR = os.path.join(os.path.dirname(os.path.abspath(path)), "meta")
+    ALLOW_NETS = parse_cidrs(CFG.get("allow_cidrs"))
     if "password_hash" not in CFG:
         raise SystemExit("配置缺少 password_hash，请先运行 setup.py")
 
@@ -312,6 +347,23 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass  # 审计走 AUDIT_PATH
 
+    def audit(self, action, detail, ok):
+        """审计并写入真实来源 IP（本机模式仍为 127.0.0.1）。"""
+        return audit(action, detail, ok, self.client_address[0])
+
+    def acl_ok(self):
+        """公网模式下校验来源 IP；本机模式恒真。拒绝时返回 403。"""
+        if not TLS_ENABLED:
+            return True  # 仅本机监听，无来源限制需求
+        ip = self.client_address[0]
+        if ip in ("127.0.0.1", "::1"):
+            return True
+        if ip_allowed(ip):
+            return True
+        audit("acl_deny", {"ip": ip}, False, ip)
+        self.send_json(403, {"ok": False, "error": "来源 IP 不在白名单"})
+        return False
+
     def send_json(self, code, obj):
         body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
         self.send_response(code)
@@ -360,6 +412,8 @@ class Handler(BaseHTTPRequestHandler):
         return False
 
     def do_GET(self):
+        if not self.acl_ok():
+            return
         path = self.path.split("?", 1)[0]
         if path == "/":
             return self.serve_index()
@@ -372,7 +426,7 @@ class Handler(BaseHTTPRequestHandler):
             with STATE_LOCK:
                 SESSIONS.pop(tok, None)
             self.set_cookie("")
-            audit("logout", {}, True)
+            self.audit("logout", {}, True)
             return self.send_json(200, {"ok": True})
         if path == "/api/qr.png":
             if not self.require_auth():
@@ -390,6 +444,8 @@ class Handler(BaseHTTPRequestHandler):
         return self.handle_action(action, [])
 
     def do_POST(self):
+        if not self.acl_ok():
+            return
         path = self.path.split("?", 1)[0]
         if path == "/api/login":
             return self.login()
@@ -433,21 +489,23 @@ class Handler(BaseHTTPRequestHandler):
                 # 达到阈值即进入锁定，且锁定起点固定，避免后续请求不断续期
                 until = now + LOCK_SECONDS if cnt >= MAX_FAILED else 0
                 FAILED[ip] = (cnt, until)
-            audit("login", {"result": "fail"}, False)
+            self.audit("login", {"result": "fail"}, False)
             return self.send_json(401, {"ok": False, "error": "密码错误"})
         with STATE_LOCK:
             FAILED.pop(ip, None)
         tok = new_session()
         self.set_cookie(tok)
-        audit("login", {"result": "ok"}, True)
+        self.audit("login", {"result": "ok"}, True)
         return self.send_json(200, {"ok": True})
 
     def set_cookie(self, tok):
         # BaseHTTPRequestHandler 在 send_response 后调用 end_headers，
         # 这里把 Set-Cookie 暂存，由 end_headers 统一输出（避免重复头）
+        # 公网 TLS 模式追加 Secure：Cookie 只经 HTTPS 回传，杜绝明文链路泄露。
+        secure = "; Secure" if TLS_ENABLED else ""
         self.send_header_override = (
-            "sb_session=%s; Path=/; HttpOnly; SameSite=Strict%s" %
-            (tok, "; Max-Age=0" if not tok else "")
+            "sb_session=%s; Path=/; HttpOnly; SameSite=Strict%s%s" %
+            (tok, secure, "; Max-Age=0" if not tok else "")
         )
 
     def serve_qr_png(self, rawpath):
@@ -476,11 +534,11 @@ class Handler(BaseHTTPRequestHandler):
     # ---------- 动作分发 ----------
     def handle_action(self, action, argv, body=None):
         if action not in ROUTES:
-            audit("unknown", {"action": action}, False)
+            self.audit("unknown", {"action": action}, False)
             return self.send_json(400, {"ok": False, "error": "不支持的操作：%s" % action})
         verifier, is_write = ROUTES[action]
         if not verifier(argv):
-            audit(action, {"args": argv, "result": "invalid"}, False)
+            self.audit(action, {"args": argv, "result": "invalid"}, False)
             return self.send_json(400, {"ok": False, "error": "参数校验未通过"})
         body = body or {}
 
@@ -491,7 +549,7 @@ class Handler(BaseHTTPRequestHandler):
                            payload, hashlib.sha256).hexdigest()
             expect = "confirm:" + mac
             if body.get("confirm") != expect:
-                audit(action, {"args": argv, "result": "no-confirm"}, False)
+                self.audit(action, {"args": argv, "result": "no-confirm"}, False)
                 return self.send_json(428, {"ok": False, "error": "需要二次确认",
                                             "confirm_token": expect,
                                             "args": argv})
@@ -516,7 +574,7 @@ class Handler(BaseHTTPRequestHandler):
             rc, out, err = run_sb(cmd)
 
         ok = rc == 0
-        audit(action, {"args": argv, "rc": rc}, ok)
+        self.audit(action, {"args": argv, "rc": rc}, ok)
         if not ok:
             return self.send_json(502, {"ok": False, "error": (err or out or "命令失败").strip()[-2000:]})
         data = {"stdout": out.strip(), "stderr": err.strip()}
@@ -529,6 +587,18 @@ class Handler(BaseHTTPRequestHandler):
             with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "index.html"),
                       "rb") as f:
                 body = f.read()
+            if TLS_ENABLED:
+                # 公网模式：把硬编码的本机文案换成真实运行模式，避免误导。
+                # 本机模式保持原样，零回归。
+                host = self.headers.get("Host", "")
+                label = ("%s · HTTPS / IP 白名单" % host) if host else "公网 HTTPS · IP 白名单"
+                body = body.replace(
+                    b"127.0.0.1:8090 \xc2\xb7 SSH TUNNEL REQUIRED",
+                    label.encode("utf-8"))
+                body = body.replace(b"LOCAL ONLY \xc2\xb7 127.0.0.1",
+                                    b"PUBLIC HTTPS \xc2\xb7 IP ALLOWLIST")
+                body = body.replace("SB-WEB / LOCAL CONTROL PLANE · 仅绑定 127.0.0.1".encode("utf-8"),
+                                    ("SB-WEB / PUBLIC CONTROL PLANE · HTTPS + IP ALLOWLIST (%d)" % len(ALLOW_NETS)).encode("utf-8"))
         except OSError:
             body = b"<h1>index.html missing</h1>"
         self.send_response(200)
@@ -544,14 +614,35 @@ class Handler(BaseHTTPRequestHandler):
         if getattr(self, "send_header_override", None):
             self.send_header("Set-Cookie", self.send_header_override)
             self.send_header_override = None
+        if TLS_ENABLED:
+            # 仅在 HTTPS 下发 HSTS；本机 HTTP 模式不得发，否则浏览器会拒绝后续明文访问
+            self.send_header("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
         super().end_headers()
 
 class WebServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
 
+
+def public_config_problems(cfg, allow_nets):
+    """公网模式安全约束校验：返回问题列表，空列表表示可安全启动。
+
+    抽取为独立函数，便于单元测试覆盖 fail-closed 行为。
+    """
+    problems = []
+    cert = cfg.get("tls_cert", "")
+    key = cfg.get("tls_key", "")
+    if not cert or not os.path.isfile(cert):
+        problems.append("缺少有效 TLS 证书 tls_cert=%r" % cert)
+    if not key or not os.path.isfile(key):
+        problems.append("缺少有效 TLS 私钥 tls_key=%r" % key)
+    if not allow_nets:
+        problems.append("公网模式必须配置非空 allow_cidrs（IP 白名单）")
+    return problems
+
+
 def main():
-    global AUDIT_PATH
+    global AUDIT_PATH, TLS_ENABLED
     ap = argparse.ArgumentParser(description="sb-web 安全管理面板")
     ap.add_argument("-c", "--config", default=CONFIG_PATH)
     ap.add_argument("--host", default=None)
@@ -560,12 +651,36 @@ def main():
     load_config(a.config)
     host = a.host or CFG["host"]
     port = a.port or int(CFG["port"])
-    if host != "127.0.0.1":
-        print("安全警告：面板仅允许绑定 127.0.0.1；已忽略指定的 host=%s" % host, file=sys.stderr)
-        host = "127.0.0.1"
     AUDIT_PATH = CFG.get("audit_log", AUDIT_PATH)
+
+    public = host not in ("127.0.0.1", "localhost", "::1")
+    if public:
+        # ---- fail-closed：公网模式三要素缺一不可，任何一项不满足即拒绝启动 ----
+        problems = public_config_problems(CFG, ALLOW_NETS)
+        if problems:
+            raise SystemExit("拒绝启动公网模式（安全约束未满足）：\n  - " +
+                             "\n  - ".join(problems) +
+                             "\n请改用 127.0.0.1 本机模式，或补齐证书与白名单。")
+        cert, key = CFG["tls_cert"], CFG["tls_key"]
+        if not os.access(key, os.R_OK):
+            raise SystemExit("TLS 私钥不可读（请确认权限与属主）：%s" % key)
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+        try:
+            ctx.load_cert_chain(cert, key)
+        except (OSError, ssl.SSLError) as e:
+            raise SystemExit("TLS 证书/私钥加载失败：%s" % e)
+        TLS_ENABLED = True
+
     srv = WebServer((host, port), Handler)
-    print("sb-web %s 已启动: http://%s:%d" % (VERSION, host, port))
+    if TLS_ENABLED:
+        srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
+        scheme = "https"
+        print("安全提示：公网模式已启用，来源白名单 %d 条，仅 HTTPS 可访问" % len(ALLOW_NETS),
+              file=sys.stderr)
+    else:
+        scheme = "http"
+    print("sb-web %s 已启动: %s://%s:%d" % (VERSION, scheme, host, port))
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

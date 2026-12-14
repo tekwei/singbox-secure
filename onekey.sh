@@ -12,6 +12,10 @@ SBDIR=/etc/sing-box
 WEB_CFG="$SBDIR/web.json"
 WEB_PORT=8090
 RESET_PW=0
+WEB_PUBLIC=0
+PUBLIC_ALLOW=()
+PUBLIC_IP=()
+PUBLIC_DOMAIN=()
 INSTALL_ARGS=()
 
 log()  { printf '[%s] %s\n' "$(date '+%H:%M:%S')" "$*" >&2; }
@@ -24,16 +28,35 @@ while (($#)); do
       shift; [[ -n ${1:-} ]] || die "-v 需要版本号"; INSTALL_ARGS+=(-v "$1") ;;
     --reset-web-password)
       RESET_PW=1 ;;
+    --web-public)
+      WEB_PUBLIC=1 ;;
+    --web-allow)
+      shift; [[ -n ${1:-} ]] || die "--web-allow 需要 CIDR"; PUBLIC_ALLOW+=("$1") ;;
+    --web-ip)
+      shift; [[ -n ${1:-} ]] || die "--web-ip 需要 IP"; PUBLIC_IP+=("$1") ;;
+    --web-domain)
+      shift; [[ -n ${1:-} ]] || die "--web-domain 需要域名"; PUBLIC_DOMAIN+=("$1") ;;
     -h|--help)
       printf '全量一键安装：核心 + CLI + Web 面板 + systemd 服务 + 健康检查\n'
-      printf '用法：bash <(wget -qO- .../onekey.sh) [-v v1.14.9] [--reset-web-password]\n'
+      printf '用法：bash <(wget -qO- .../onekey.sh) [选项]\n'
       printf '  -v, --version          指定 sing-box 版本（默认 latest）\n'
       printf '  --reset-web-password   即使已有 web.json 也重新生成面板密码\n'
+      printf '  --web-public           开启公网 HTTPS 模式（需至少一条 --web-allow）\n'
+      printf '  --web-allow CIDR       公网来源白名单，可多次（如 1.2.3.4/32）\n'
+      printf '  --web-ip IP            写入证书 SAN 的公网 IP，可多次；缺省自动探测\n'
+      printf '  --web-domain DOMAIN    写入证书 SAN 的域名，可多次\n'
+      printf '  注意：公网模式为自签证书 + IP 白名单，务必先在云安全组放行面板端口。\n'
       exit 0 ;;
     *) die "未知参数：$1" ;;
   esac
   shift || true
 done
+
+# 公网模式参数前置校验（fail-closed，尽早失败）
+if (( WEB_PUBLIC )); then
+  (( ${#PUBLIC_ALLOW[@]} > 0 )) || die "--web-public 必须至少提供一条 --web-allow CIDR（如 --web-allow 1.2.3.4/32）"
+  have openssl || die "公网模式需要 openssl 生成证书（apt install openssl）"
+fi
 
 # ---------- 0. 前置检查 ----------
 [[ $(id -u) -eq 0 ]] || die "需要 root：请用 root 登录，或在命令前加 sudo"
@@ -110,6 +133,27 @@ systemctl enable sing-box sb-web >/dev/null 2>&1 || true
 systemctl restart sing-box
 systemctl restart sb-web
 
+# ---------- 4b. 公网模式（可选）：签发证书 + 写白名单 + 切换绑定 ----------
+if (( WEB_PUBLIC )); then
+  log "4b/6 配置公网 HTTPS 模式（自签证书 + IP 白名单）"
+  PUB_ARGS=(enable)
+  for c in "${PUBLIC_ALLOW[@]}"; do PUB_ARGS+=(--allow "$c"); done
+  for i in "${PUBLIC_IP[@]}"; do PUB_ARGS+=(--ip "$i"); done
+  for d in "${PUBLIC_DOMAIN[@]}"; do PUB_ARGS+=(--domain "$d"); done
+  python3 "$SBDIR/web/public.py" -c "$WEB_CFG" "${PUB_ARGS[@]}" \
+    || die "公网模式配置失败（服务仍为安全的本机模式，未受影响）"
+  systemctl restart sb-web || die "公网模式切换后 sb-web 重启失败"
+  sleep 1
+  # fail-closed 二次确认：进程必须存活，否则回滚到本机模式
+  if [[ $(systemctl is-active sb-web 2>/dev/null || true) != active ]]; then
+    log "公网模式启动失败，自动回滚到本机模式"
+    python3 "$SBDIR/web/public.py" -c "$WEB_CFG" disable >/dev/null 2>&1 || true
+    systemctl restart sb-web >/dev/null 2>&1 || true
+    die "公网模式未能启动，已回滚；请检查证书/白名单配置"
+  fi
+  log "公网 HTTPS 已启用，白名单 ${#PUBLIC_ALLOW[@]} 条"
+fi
+
 # ---------- 5. 终检 ----------
 log "5/6 终检：版本 / 配置 / 服务 / HTTP"
 CORE_VER=$("$SBDIR/bin/sing-box" version | head -1)
@@ -120,22 +164,40 @@ for s in sing-box sb-web; do
   log "$s = active"
 done
 OK=0
+if (( WEB_PUBLIC )); then
+  # 公网模式：本机 HTTPS 自检。证书 SAN 绑定公网 IP，本机 127.0.0.1 名称不匹配，
+  # 故此处用 -k 仅跳过本机自检的证书校验；客户端仍须校验证书（自签需导入或跳过）。
+  HEALTH_URL="https://127.0.0.1:$WEB_PORT/api/health"
+  CURL_TLS=(-k)
+else
+  HEALTH_URL="http://127.0.0.1:$WEB_PORT/api/health"
+  CURL_TLS=()
+fi
 for _ in $(seq 1 20); do
-  if curl -fsS --max-time 2 "http://127.0.0.1:$WEB_PORT/api/health" >/dev/null 2>&1; then OK=1; break; fi
+  if curl -fsS "${CURL_TLS[@]}" --max-time 2 "$HEALTH_URL" >/dev/null 2>&1; then OK=1; break; fi
   sleep 0.5
 done
-[[ $OK -eq 1 ]] || die "Web 健康检查失败：http://127.0.0.1:$WEB_PORT/api/health"
+[[ $OK -eq 1 ]] || die "Web 健康检查失败：$HEALTH_URL"
 log "健康检查通过"
 
 # ---------- 6. 汇总 ----------
 printf '\n========== 安装完成 ==========\n'
 printf 'sing-box 版本：%s\n' "$CORE_VER"
 printf 'CLI：sb help（数字快捷键 1-29 可直接敲）\n'
-printf 'Web 面板：http://127.0.0.1:%d\n' "$WEB_PORT"
+if (( WEB_PUBLIC )); then
+  PUB_HOST=$(python3 -c 'import json;print(json.load(open("'"$WEB_CFG"'")).get("tls_cert",""))' 2>/dev/null || true)
+  printf 'Web 面板：公网 HTTPS（自签证书 + IP 白名单 %d 条）\n' "${#PUBLIC_ALLOW[@]}"
+  printf '  证书：%s\n' "$PUB_HOST"
+  printf '  白名单：%s\n' "${PUBLIC_ALLOW[*]}"
+  printf '  访问：https://你的VPS公网IP:%d  （浏览器会提示自签证书警告，属正常）\n' "$WEB_PORT"
+  printf '  提醒：务必在云安全组/防火墙仅放行你自己的 IP 访问 %d 端口\n' "$WEB_PORT"
+else
+  printf 'Web 面板：http://127.0.0.1:%d\n' "$WEB_PORT"
+  printf 'SSH 隧道：ssh -L %d:127.0.0.1:%d root@你的VPS\n' "$WEB_PORT" "$WEB_PORT"
+fi
 if [[ -n $WEB_PASS ]]; then
   printf '面板密码：%s   <<< 仅显示一次，请立即保存\n' "$WEB_PASS"
 else
   printf '面板密码：沿用 web.json 中已设置的密码\n'
 fi
-printf 'SSH 隧道：ssh -L %d:127.0.0.1:%d root@你的VPS\n' "$WEB_PORT" "$WEB_PORT"
 printf '================================\n'

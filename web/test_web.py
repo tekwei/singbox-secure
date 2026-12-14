@@ -282,8 +282,67 @@ check("退出后访问被拒绝", st == 401)
 st, ct, body = req_png("/api/qr.png?name=ss-8388")
 check("退出后二维码接口拒绝", st == 401)
 
-# 端口绑定：确认强制 127.0.0.1
-check("服务仅绑定 127.0.0.1", srv.server_address[0] == "127.0.0.1")
+# 端口绑定：确认默认仅 127.0.0.1（本机模式零回归）
+check("默认服务仅绑定 127.0.0.1", srv.server_address[0] == "127.0.0.1")
+
+# ---------------- 公网模式（fail-closed + TLS 加固）----------------
+# 1) fail-closed：缺证书/缺私钥/空白名单，任一不满足都必须拒绝启动
+problems = mod.public_config_problems({}, [])
+check("公网模式无证书无白名单被拒绝（3 项问题）", len(problems) == 3, problems)
+
+cert_f = os.path.join(TMP, "t.crt")
+key_f = os.path.join(TMP, "t.key")
+with open(cert_f, "w") as f:
+    f.write("dummy")
+with open(key_f, "w") as f:
+    f.write("dummy")
+problems = mod.public_config_problems({"tls_cert": cert_f, "tls_key": key_f}, [])
+check("公网模式有证书但空白名单仍被拒绝", len(problems) == 1, problems)
+problems = mod.public_config_problems(
+    {"tls_cert": cert_f, "tls_key": key_f}, mod.parse_cidrs(["203.0.113.7/32"]))
+check("公网模式证书与白名单齐全可启动", len(problems) == 0, problems)
+
+# 2) CIDR 白名单判定
+orig_nets = mod.ALLOW_NETS
+mod.ALLOW_NETS = mod.parse_cidrs(["203.0.113.7/32", "198.51.100.0/24"])
+check("CIDR 精确到单 IP 放行", mod.ip_allowed("203.0.113.7"))
+check("CIDR 网段内 IP 放行", mod.ip_allowed("198.51.100.88"))
+check("CIDR 拒绝网段外 IP", not mod.ip_allowed("8.8.8.8"))
+check("CIDR 拒绝非法 IP 字符串", not mod.ip_allowed("not-an-ip"))
+mod.ALLOW_NETS = []
+check("空白名单拒绝所有（fail-closed）", not mod.ip_allowed("203.0.113.7"))
+mod.ALLOW_NETS = orig_nets
+
+# 3) TLS 模式下 Secure Cookie + HSTS
+mod.TLS_ENABLED = True
+lr = opener.open(urllib.request.Request(
+    BASE + "/api/login",
+    data=json.dumps({"password": pw}).encode(),
+    headers={"Content-Type": "application/json"}), timeout=5)
+cookie_hdr = lr.headers.get("Set-Cookie", "")
+hsts_hdr = lr.headers.get("Strict-Transport-Security", "")
+check("TLS 模式 Cookie 带 Secure", "Secure" in cookie_hdr, cookie_hdr)
+check("TLS 模式下发 HSTS 头", "max-age" in hsts_hdr, hsts_hdr)
+req("/api/logout")
+mod.TLS_ENABLED = False
+lr = opener.open(urllib.request.Request(
+    BASE + "/api/login",
+    data=json.dumps({"password": pw}).encode(),
+    headers={"Content-Type": "application/json"}), timeout=5)
+cookie_hdr = lr.headers.get("Set-Cookie", "")
+hsts_hdr = lr.headers.get("Strict-Transport-Security", "")
+check("本机模式 Cookie 不带 Secure", "Secure" not in cookie_hdr, cookie_hdr)
+check("本机模式不下发 HSTS 头", not hsts_hdr, hsts_hdr)
+req("/api/logout")
+
+# 4) 公网模式首页文案替换（不再显示误导性的 127.0.0.1）
+mod.TLS_ENABLED = True
+r = opener.open(urllib.request.Request(BASE + "/"), timeout=5)
+page = r.read().decode("utf-8")
+check("公网首页不显示 SSH TUNNEL 文案", "SSH TUNNEL REQUIRED" not in page)
+check("公网首页显示 IP ALLOWLIST 文案", "IP ALLOWLIST" in page)
+check("公网首页侧栏不再写 127.0.0.1", "LOCAL ONLY · 127.0.0.1" not in page)
+mod.TLS_ENABLED = False
 
 srv.shutdown()
 shutil.rmtree(TMP, ignore_errors=True)

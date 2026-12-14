@@ -151,7 +151,16 @@ python3 /etc/sing-box/web/setup.py -p 8091
 python3 /etc/sing-box/web/server.py --port 8091
 ```
 
-面板强制绑定 `127.0.0.1`；传 `--host 0.0.0.0` 会被忽略并打印警告。这是降低暴露面的设计，代价是必须走 SSH 隧道。
+面板**默认**绑定 `127.0.0.1`，这是降低暴露面的推荐设计，代价是必须走 SSH 隧道。
+
+如需公网直接访问，用公网模式（自签 HTTPS + IP 白名单，缺一不可，否则服务拒绝启动）：
+
+```bash
+sudo sb web public enable --allow 1.2.3.4/32 --ip 1.2.3.4
+sudo systemctl restart sb-web
+```
+
+其中 `--allow` 是来源 IP 白名单（强烈建议只填你自己的 IP），`--ip` 是写入证书 SAN 的 VPS 公网 IP；可用 `sudo sb web allow add/remove/list` 管理白名单，`sudo sb web public disable` 收回本机模式。一键安装时可用 `--web-public --web-allow CIDR --web-ip IP` 直接开启。公网模式为自签证书，浏览器会有安全警告属正常；务必在云安全组仅放行你自己的 IP 访问面板端口。
 
 面板功能：登录后可查看状态/配置列表/链接/详情，**点击「编辑」修改端口、密码、加密方式、域名、路径**（只提交变化项，每项独立备份并通过 `sing-box check` 后重启），**点击「二维码」查看可扫描图片**（后端 `/api/qr.png` 实时生成，纯标准库，不联网），增删配置仍保留二次确认。二维码生成器支持版本 1–15 / 纠错 M，超长链接会明确报错。
 
