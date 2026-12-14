@@ -7,7 +7,7 @@ set -euo pipefail
 
 ARCHIVE_URL="https://github.com/tekwei/singbox-secure/archive/5497799.tar.gz"
 EXPECT_SB_SHA256="cced3c9670541b9c419e4e28d723aadd15f227bed791b557b09fc3d98db94b2d"
-EXPECT_INSTALL_SHA256="f2443334d88c22aff9c9b7f1975f986ba8da64ba042eda2334b0b85fb9af1966"
+EXPECT_INSTALL_SHA256="9a47f59d301e2feee806d086d8a82158bfacca6e495a5cbff933a9fda4f61e1a"
 SBDIR=/etc/sing-box
 WEB_CFG="$SBDIR/web.json"
 WEB_PORT=8090
@@ -58,23 +58,58 @@ if (( WEB_PUBLIC )); then
   have openssl || die "公网模式需要 openssl 生成证书（apt install openssl）"
 fi
 
-# ---------- 0. 前置检查 ----------
+# ---------- 0. 前置检查 + 依赖并行预装 ----------
 [[ $(id -u) -eq 0 ]] || die "需要 root：请用 root 登录，或在命令前加 sudo"
 have tar        || die "缺少 tar"
 have sha256sum  || die "缺少 sha256sum"
-have python3    || die "缺少 python3（Web 面板依赖）"
 if have curl; then DL=curl; elif have wget; then DL=wget; else die "需要 curl 或 wget"; fi
 
 TMP=$(mktemp -d) || die "无法创建临时目录"
 trap 'rm -rf "$TMP"' EXIT
 
-# ---------- 1. 下载并校验源码 ----------
-log "1/6 下载并校验源码（固定提交 5497799）"
-if [[ $DL == curl ]]; then
-  curl -fsSL --retry 2 --max-time 120 -o "$TMP/src.tar.gz" "$ARCHIVE_URL" || die "源码下载失败：$ARCHIVE_URL"
-else
-  wget -qO "$TMP/src.tar.gz" "$ARCHIVE_URL" || die "源码下载失败：$ARCHIVE_URL"
+# install.sh 需要 openssl/jq，Web 面板需要 python3。
+# 把 apt-get update + install 放进后台，与下面的源码包下载并发执行：
+# 全新 VPS 上 apt update 常占 5-60 秒，重叠后可省掉这段串行等待。
+DEPS=(openssl jq python3)
+MISSING=()
+for c in "${DEPS[@]}"; do have "$c" || MISSING+=("$c"); done
+DEP_PID=""
+if ((${#MISSING[@]} > 0)); then
+  log "后台安装依赖：${MISSING[*]}（与源码下载并发）"
+  (
+    # 子 shell 继承父的 EXIT trap；显式清除，避免后台退出时误删父的 TMP
+    trap - EXIT
+    if have apt-get; then
+      apt-get update -qq || exit 1
+      DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "${MISSING[@]}" ca-certificates >/dev/null 2>&1 || exit 1
+    elif have yum; then
+      yum install -y -q "${MISSING[@]}" ca-certificates >/dev/null 2>&1 || exit 1
+    elif have dnf; then
+      dnf install -y -q "${MISSING[@]}" ca-certificates >/dev/null 2>&1 || exit 1
+    else
+      exit 1
+    fi
+  ) &
+  DEP_PID=$!
 fi
+
+# ---------- 1. 下载源码并与依赖安装汇合 ----------
+log "1/6 下载并校验源码（固定提交，与依赖安装并发）"
+if [[ $DL == curl ]]; then
+  curl -fsSL --retry 3 --retry-delay 1 --max-time 180 -o "$TMP/src.tar.gz" "$ARCHIVE_URL" || die "源码下载失败：$ARCHIVE_URL"
+else
+  wget -q --tries=3 -O "$TMP/src.tar.gz" "$ARCHIVE_URL" || die "源码下载失败：$ARCHIVE_URL"
+fi
+
+# 源码已在本地、依赖在后台并行装；此处汇合。
+# 包管理器返回非零并不必然致命（如源临时不可用但命令已存在），逐个确认真正需要的命令。
+if [[ -n $DEP_PID ]]; then
+  if ! wait "$DEP_PID"; then
+    for c in "${MISSING[@]}"; do have "$c" || die "依赖安装失败：$c（请手动安装后重试）"; done
+  fi
+  log "依赖就绪"
+fi
+
 tar -xzf "$TMP/src.tar.gz" -C "$TMP" --strip-components=1 || die "源码解压失败"
 [[ -f $TMP/sb && -f $TMP/install.sh && -f $TMP/systemd/sb-web.service ]] || die "源码包不完整"
 SB_SHA=$(sha256sum "$TMP/sb" | awk '{print $1}')

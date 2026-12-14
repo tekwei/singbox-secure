@@ -6,7 +6,7 @@ set -euo pipefail
 
 ARCHIVE_URL="https://github.com/tekwei/singbox-secure/archive/5497799.tar.gz"
 EXPECT_SB_SHA256="cced3c9670541b9c419e4e28d723aadd15f227bed791b557b09fc3d98db94b2d"
-EXPECT_INSTALL_SHA256="f2443334d88c22aff9c9b7f1975f986ba8da64ba042eda2334b0b85fb9af1966"
+EXPECT_INSTALL_SHA256="9a47f59d301e2feee806d086d8a82158bfacca6e495a5cbff933a9fda4f61e1a"
 
 TMP=""
 cleanup() { [[ -n "$TMP" ]] && rm -rf "$TMP"; }
@@ -14,17 +14,48 @@ trap cleanup EXIT
 
 die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 
-# 1. 下载源码包（优先 curl，回退 wget）
+# 1. 下载源码包（优先 curl，回退 wget），同时后台预装 install.sh 需要的依赖
 command -v curl >/dev/null 2>&1 && HAVE_CURL=1 || HAVE_CURL=0
 command -v wget >/dev/null 2>&1 && HAVE_WGET=1 || HAVE_WGET=0
 (( HAVE_CURL || HAVE_WGET )) || die "需要 curl 或 wget 其中之一"
 
 TMP=$(mktemp -d) || die "无法创建临时目录"
+
+# install.sh 必需 openssl 与 jq；后台装、与源码下载并发，省掉 apt update 的串行等待。
+# 这里不装 python3：bootstrap 只交付核心 CLI，Web 面板在 install.sh 中按 python3 是否存在可选安装。
+DEPS=(openssl jq)
+MISSING=()
+for c in "${DEPS[@]}"; do command -v "$c" >/dev/null 2>&1 || MISSING+=("$c"); done
+DEP_PID=""
+if ((${#MISSING[@]} > 0)); then
+  (
+    # 子 shell 继承父的 EXIT trap；显式清除，避免后台退出误删父的 TMP
+    trap - EXIT
+    if command -v apt-get >/dev/null 2>&1; then
+      apt-get update -qq || exit 1
+      DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "${MISSING[@]}" ca-certificates >/dev/null 2>&1 || exit 1
+    elif command -v yum >/dev/null 2>&1; then
+      yum install -y -q "${MISSING[@]}" ca-certificates >/dev/null 2>&1 || exit 1
+    elif command -v dnf >/dev/null 2>&1; then
+      dnf install -y -q "${MISSING[@]}" ca-certificates >/dev/null 2>&1 || exit 1
+    else
+      exit 1
+    fi
+  ) &
+  DEP_PID=$!
+fi
+
 if (( HAVE_CURL )); then
-  curl -fsSL --retry 2 --max-time 120 -o "$TMP/src.tar.gz" "$ARCHIVE_URL" \
+  curl -fsSL --retry 3 --retry-delay 1 --max-time 180 -o "$TMP/src.tar.gz" "$ARCHIVE_URL" \
     || die "下载源码包失败：$ARCHIVE_URL"
 else
-  wget -qO "$TMP/src.tar.gz" "$ARCHIVE_URL" || die "下载源码包失败：$ARCHIVE_URL"
+  wget -q --tries=3 -O "$TMP/src.tar.gz" "$ARCHIVE_URL" || die "下载源码包失败：$ARCHIVE_URL"
+fi
+
+if [[ -n $DEP_PID ]]; then
+  if ! wait "$DEP_PID"; then
+    for c in "${MISSING[@]}"; do command -v "$c" >/dev/null 2>&1 || die "依赖安装失败：$c"; done
+  fi
 fi
 
 # 2. 解压并校验（防止下载被劫持或源码包损坏）

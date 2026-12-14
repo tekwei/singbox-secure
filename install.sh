@@ -116,7 +116,14 @@ mkdir -p "$SBDIR/.tmp" "$SBDIR/bin" "$SBDIR/inbounds" "$SBDIR/meta" \
 chmod 700 "$SBDIR"
 
 if [[ -z $OFFLINE_TARBALL ]]; then
-  curl -fL --retry 2 --max-time 180 -o "$TARBALL" "$URL" || die "下载失败：$URL"
+  # GitHub release 资产支持 Range：写 .part 断点续传，弱网中断后重跑可从断点继续，
+  # 不再从头下载十几 MB。成功后原子重命名；服务器不支持 Range 时回退整包下载。
+  PART="$TARBALL.part"
+  if ! curl -fL --retry 3 --retry-delay 1 --max-time 300 -C - -o "$PART" "$URL"; then
+    rm -f "$PART"
+    curl -fL --retry 3 --retry-delay 1 --max-time 300 -o "$PART" "$URL" || die "下载失败：$URL"
+  fi
+  mv -f "$PART" "$TARBALL"
 fi
 ACTUAL=$(sha256sum "$TARBALL" | awk '{print $1}')
 [[ $ACTUAL == "$EXPECT" ]] || die "SHA256 校验失败！期望 $EXPECT 实际 $ACTUAL（已拒绝安装）"
@@ -230,5 +237,5 @@ else
 fi
 
 # ---------- 10. 清理 ----------
-rm -rf "$EXDIR" "$SBDIR/.tmp"/aw.* "$SBDIR/.tmp"/cfg.* "$SBDIR/.tmp"/ch.* "$SBDIR/.tmp"/cm.* "$SBDIR/.tmp"/meta.* "$SBDIR/.tmp"/in.* "$SBDIR/.tmp"/sing-box-*.tar.gz 2>/dev/null || true
+rm -rf "$EXDIR" "$SBDIR/.tmp"/aw.* "$SBDIR/.tmp"/cfg.* "$SBDIR/.tmp"/ch.* "$SBDIR/.tmp"/cm.* "$SBDIR/.tmp"/meta.* "$SBDIR/.tmp"/in.* "$SBDIR/.tmp"/sing-box-*.tar.gz "$SBDIR/.tmp"/*.part 2>/dev/null || true
 printf '\n安装完成。版本 %s。执行 sb help 查看命令。\n' "$VER"
