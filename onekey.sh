@@ -19,6 +19,7 @@ PUBLIC_IP=()
 PUBLIC_DOMAIN=()
 DETECTED_IP=""      # 自动识别（或显式指定）的 VPS 公网 IP
 IP_SOURCE=""        # 公网 IP 来源说明，用于安装汇总
+LAN_IPS=""          # 本机私网 IP（已写入证书 SAN）
 INSTALL_ARGS=()
 
 log()  { printf '[%s] %s\n' "$(date '+%H:%M:%S')" "$*" >&2; }
@@ -409,6 +410,11 @@ if (( WEB_PRIVATE == 0 )); then
   fi
 fi
 
+# 读取已写入证书 SAN 的私网 IP，供安装汇总显示（旧安装为空则自动忽略）。
+if (( WEB_PRIVATE == 0 )); then
+  LAN_IPS=$(python3 "$SBDIR/web/panelinfo.py" 2>/dev/null | sed -n 's/^  局域网 IP：//p' | head -1)
+fi
+
 # ---------- 5. 终检 ----------
 log "5/6 终检：版本 / 配置 / 服务 / HTTP"
 CORE_VER=$("$SBDIR/bin/sing-box" version | head -1)
@@ -451,6 +457,9 @@ DISPLAY_HOST=${DETECTED_IP:-你的VPS公网IP}
     fi
     printf '  面板端口：%s\n' "$WEB_PORT"
     printf '  VPS 公网 IP：%s（%s）\n' "$DISPLAY_HOST" "$IP_SOURCE"
+    if [[ -n $LAN_IPS ]]; then
+      printf '  局域网 IP：%s（已写入证书 SAN）\n' "$LAN_IPS"
+    fi
     printf '  访问地址：https://%s:%s\n' "$DISPLAY_HOST" "$WEB_PORT"
     printf '  浏览器会提示自签证书警告，属正常，继续访问即可\n'
     printf '  【安全提醒】面板对全网开放，密码是唯一防线！\n'

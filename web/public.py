@@ -74,6 +74,15 @@ def detect_public_ip():
     return ""
 
 
+def detect_private_ips():
+    """探测本机私网 IP，写进证书 SAN 以便同内网直接用内网地址访问。"""
+    try:
+        from panelinfo import detect_private_ips as _detect
+        return _detect()
+    except Exception:
+        return []
+
+
 def normalize_cidrs(values):
     """校验并规范化 CIDR 列表；返回 (规范列表, 非法项列表)。"""
     good, bad = [], []
@@ -168,6 +177,14 @@ def cmd_enable(a):
         detected = detect_public_ip()
         if detected:
             ips = [detected]
+
+    # 把本机私网 IP 一起写进 SAN：同 VPC/局域网内用内网地址访问时，
+    # 浏览器不会再额外报“地址与证书不匹配”（自签告警仍属正常）。
+    lan_ips = detect_private_ips()
+    for lan_ip in lan_ips:
+        if lan_ip not in ips:
+            ips.append(lan_ip)
+
     domains = list(a.domain or [])
     # 开放模式下访问来源不固定，证书 SAN 无法覆盖所有 IP；
     # 至少放入 127.0.0.1/localhost 保证 SAN 非空且本机自检可校验。
@@ -180,15 +197,18 @@ def cmd_enable(a):
     cfg["port"] = a.port if a.port else int(cfg.get("port", 8090))
     cfg["tls_cert"] = cert
     cfg["tls_key"] = key
-    # 记录自动识别/显式指定的公网 IP，供 sb web info 直接显示。
+    # 记录公网/私网 IP，供 sb web info 直接显示。
     # 注意：开放模式下没有可用 IP 时会用 127.0.0.1 填 SAN，不能把它当成公网 IP 存下来。
-    ip_hint = (ips[0] if ips else "").strip()
-    try:
-        addr = ipaddress.ip_address(ip_hint)
+    for candidate in ips:
+        try:
+            addr = ipaddress.ip_address(str(candidate).strip())
+        except ValueError:
+            continue
         if addr.version == 4 and addr.is_global:
-            cfg["public_ip"] = ip_hint
-    except ValueError:
-        pass
+            cfg["public_ip"] = str(candidate).strip()
+            break
+    if lan_ips:
+        cfg["private_ips"] = list(lan_ips)
     if a.any:
         cfg["open_access"] = True
         cfg.pop("allow_cidrs", None)
@@ -197,11 +217,13 @@ def cmd_enable(a):
         cfg["allow_cidrs"] = allow
     save_cfg(a.config, cfg)
 
-    ip_hint = ips[0] if ips else "<你的VPS公网IP>"
+    ip_hint = cfg.get("public_ip") or (ips[0] if ips else "<你的VPS公网IP>")
     scheme_host = (domains[0] if domains else ip_hint)
     print("已开启公网模式" + ("（任意来源）" if a.any else "（IP 白名单）"))
     print("  监听：0.0.0.0:%d（仅 HTTPS）" % cfg["port"])
     print("  证书 SAN：%s" % san)
+    if lan_ips:
+        print("  局域网 IP（已写入 SAN）：%s" % ", ".join(lan_ips))
     if a.any:
         print("  来源：任意 IP（已放开白名单；请务必用云安全组限制面板端口可达 IP）")
     else:
@@ -261,7 +283,7 @@ def main():
     p.add_argument("--any", action="store_true",
                    help="开放任意来源访问（不再限制 IP；请另用云安全组限制面板端口）")
     p.add_argument("--ip", action="append", default=[], metavar="IP",
-                   help="写入证书 SAN 的公网 IP，可多次；缺省自动探测")
+                   help="写入证书 SAN 的 IP，可多次；缺省自动探测公网 IP，并自动并入本机内网 IP")
     p.add_argument("--domain", action="append", default=[], metavar="DOMAIN",
                    help="写入证书 SAN 的域名，可多次")
     p.add_argument("--port", type=int, default=0)

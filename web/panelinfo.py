@@ -37,6 +37,51 @@ def valid_public_ipv4(text):
     return ""
 
 
+def valid_private_ipv4(text):
+    """接受 RFC1918 私网 IPv4；排除 loopback/链路本地/组播/保留地址。"""
+    text = (text or "").strip().split("/")[0]
+    try:
+        addr = ipaddress.ip_address(text)
+    except ValueError:
+        return ""
+    if addr.version != 4 or not addr.is_private:
+        return ""
+    if (addr.is_loopback or addr.is_link_local or addr.is_multicast
+            or addr.is_unspecified or addr.is_reserved):
+        return ""
+    return text
+
+
+def detect_private_ips():
+    """探测本机私网 IP（hostname -I + ip addr），去重后最多返回 8 个。"""
+    found = []
+
+    def add(token):
+        ip = valid_private_ipv4(token)
+        if ip and ip not in found:
+            found.append(ip)
+
+    try:
+        out = subprocess.check_output(["hostname", "-I"], text=True, timeout=2)
+        for token in out.split():
+            add(token)
+    except Exception:
+        pass
+
+    try:
+        out = subprocess.check_output(
+            ["ip", "-4", "-o", "addr", "show", "scope", "global"],
+            text=True, timeout=2,
+        )
+        for token in out.replace("\n", " ").split():
+            if "/" in token:
+                add(token)
+    except Exception:
+        pass
+
+    return found[:8]
+
+
 def detect_public_ip():
     """自动识别 VPS 公网 IP。
 
@@ -112,6 +157,15 @@ def main():
         ip = detect_public_ip()
     display_host = ip or "<VPS公网IP>"
 
+    # 内网 IP：新安装会写入 web.json 并进入证书 SAN；旧安装则现场探测。
+    private_ips = []
+    for value in (cfg.get("private_ips") or []):
+        lan_ip = valid_private_ipv4(str(value))
+        if lan_ip and lan_ip not in private_ips:
+            private_ips.append(lan_ip)
+    if public and not private_ips:
+        private_ips = detect_private_ips()
+
     print("=== Web 面板信息 ===")
     print("  访问模式：%s" % access)
     print("  监听地址：%s:%d" % (host, port))
@@ -120,6 +174,8 @@ def main():
             display_host,
             "" if ip else "（未识别，请用 onekey.sh --web-ip 指定）",
         ))
+        if private_ips:
+            print("  局域网 IP：%s" % ", ".join(private_ips))
     if public:
         print("  访问地址：%s://%s:%d" % (scheme, display_host, port))
         if mode:
