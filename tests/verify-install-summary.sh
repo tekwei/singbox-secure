@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# verify-install-summary.sh - 安装提示红色、IP 自动识别、每次换新端口、内网 IP 入 SAN
+# verify-install-summary.sh - 安装提示浅绿、IP 自动识别、每次换新端口、内网 IP 入 SAN
 set -u
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 TMP=$(mktemp -d)
@@ -13,11 +13,11 @@ bash -n "$ROOT/onekey.sh" >/dev/null 2>&1 && ok "onekey.sh 语法正确" || no "
 python3 -m py_compile "$ROOT/web/panelinfo.py" "$ROOT/web/public.py" >/dev/null 2>&1 \
   && ok "panelinfo/public Python 语法正确" || no "panelinfo/public Python 语法错误"
 
-# 2. 静态检查：红色汇总、自动 IP 写 SAN、每次换新端口
-grep -q 'C_RED=\$.*033\[31m' "$ROOT/onekey.sh" \
-  && ok "安装汇总定义红色 ANSI 码" || no "未找到红色 ANSI 码定义"
-grep -q 'printf .%s. "\$C_RED"' "$ROOT/onekey.sh" \
-  && ok "安装汇总输出红色前缀" || no "安装汇总未输出红色前缀"
+# 2. 静态检查：浅绿汇总、自动 IP 写 SAN、每次换新端口
+grep -q 'C_SUMMARY=\$.*033\[92m' "$ROOT/onekey.sh" \
+  && ok "安装汇总定义浅绿色 ANSI 码" || no "未找到浅绿色 ANSI 码定义"
+grep -q 'printf .%s. "\$C_SUMMARY"' "$ROOT/onekey.sh" \
+  && ok "安装汇总输出浅绿色前缀" || no "安装汇总未输出浅绿色前缀"
 grep -q 'detect_vps_ip' "$ROOT/onekey.sh" \
   && ok "onekey 自动识别 VPS 公网 IP" || no "onekey 缺少公网 IP 识别"
 grep -q 'PUB_ARGS+=(--ip "\$DETECTED_IP")' "$ROOT/onekey.sh" \
@@ -34,15 +34,15 @@ else
   ok "已移除保留原端口逻辑"
 fi
 
-# 3. 功能检查：抽取汇总段落，验证红色与自动识别 IP 文案
-sed -n '/^# ---------- 6\. 汇总（红色显示） ----------/,$p' "$ROOT/onekey.sh" > "$TMP/summary.sh"
-export C_RED=$'\033[31m' C_RESET=$'\033[0m'
+# 3. 功能检查：抽取汇总段落，验证浅绿色与自动识别 IP 文案
+sed -n '/^# ---------- 6\. 汇总（浅绿色显示） ----------/,$p' "$ROOT/onekey.sh" > "$TMP/summary.sh"
+export C_SUMMARY=$'\033[92m' C_RESET=$'\033[0m'
 export CORE_VER='sing-box version 1.14.9' WEB_PORT=43821 WEB_PASS='Ab3dE7fG'
 export WEB_PRIVATE=0 WEB_ALLOW_MODE=0 DETECTED_IP='1.2.3.4' IP_SOURCE='自动识别'
 export LAN_IPS='192.168.9.166'
 export PUBLIC_ALLOW=()
 OUT=$(bash "$TMP/summary.sh")
-[[ $OUT == *$'\033[31m'* ]] && ok "汇总实际输出包含红色码" || no "汇总未输出红色码"
+[[ $OUT == *$'\033[92m'* ]] && ok "汇总实际输出包含浅绿色码" || no "汇总未输出浅绿色码"
 [[ $OUT == *$'\033[0m'* ]] && ok "汇总实际输出包含颜色复位" || no "汇总未复位颜色"
 [[ $OUT == *'VPS 公网 IP：1.2.3.4（自动识别）'* ]] \
   && ok "汇总显示自动识别的 VPS IP" || no "汇总未显示自动识别 IP"

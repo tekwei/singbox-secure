@@ -363,6 +363,16 @@ check("开放模式首页不显示 IP ALLOWLIST", "IP ALLOWLIST" not in page_ope
 mod.CFG = orig_cfg
 mod.TLS_ENABLED = False
 
+# 5) 前端样式与 SNI/域名候选项（静态检查，避免只改后端漏掉页面）
+html = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "index.html"),
+            encoding="utf-8").read()
+check("选中文本为白底深字", "::selection{background:#ffffff;color:#05090f}" in html)
+check("SNI/域名常用候选已定义", "HOST_PRESETS=[" in html and "www.microsoft.com" in html
+      and "www.cloudflare.com" in html and "www.baidu.com" in html)
+check("新增表单 SNI/域名支持候选", "k==='sni'||k==='host'" in html
+      and 'list="host-presets"' in html)
+check("编辑表单域名支持候选", "key==='host'?' list=\"host-presets\"'" in html)
+
 srv.shutdown()
 shutil.rmtree(TMP, ignore_errors=True)
 print("\nWeb 测试结果：PASS=%d FAIL=%d" % (PASS, FAIL))

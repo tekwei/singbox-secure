@@ -89,7 +89,7 @@ body::after{
   opacity:.5;mix-blend-mode:overlay;
 }
 button,input,select{font:inherit}
-::selection{background:var(--cyan-dim);color:var(--text)}
+::selection{background:#ffffff;color:#05090f}
 ::-webkit-scrollbar{width:9px;height:9px}
 ::-webkit-scrollbar-track{background:var(--bg-2)}
 ::-webkit-scrollbar-thumb{background:var(--line-2);border-radius:6px}
@@ -664,6 +664,20 @@ $('tb').addEventListener('click',e=>{
 
 /* ---------- 协议表单 ---------- */
 const PROTOS=['reality','hy2','ss','tuic','trojan','vmess'];
+// SNI / 域名常用候选：输入框带 datalist，既能点选也能自行输入任意域名/IP。
+const HOST_PRESETS=[
+  'www.microsoft.com','www.cloudflare.com','www.apple.com','www.google.com',
+  'www.bing.com','www.amazon.com','www.youtube.com','www.github.com',
+  'www.speedtest.net','www.icloud.com','www.wikipedia.org','www.reddit.com',
+  'www.baidu.com','www.qq.com','www.aliyun.com','www.taobao.com','www.jd.com'
+];
+function ensureHostPresets(){
+  if(document.getElementById('host-presets'))return;
+  const dl=document.createElement('datalist');
+  dl.id='host-presets';
+  dl.innerHTML=HOST_PRESETS.map(v=>'<option value="'+esc(v)+'"></option>').join('');
+  document.body.appendChild(dl);
+}
 const FIELDS={
   reality:[['port','端口','auto'],['uuid','UUID','auto'],['sni','SNI / 域名','www.microsoft.com']],
   hy2:    [['port','端口','auto'],['pass','密码','auto'],['host','域名 / IP','auto']],
@@ -699,7 +713,7 @@ function renderFields(){
     '<div><label class="lbl" for="f-'+k+'">'+esc(l)+'</label>'+
     (k==='method'
       ? '<select id="f-'+k+'"><option>2022-blake3-aes-128-gcm</option><option>2022-blake3-aes-256-gcm</option></select>'
-      : '<input id="f-'+k+'" value="'+esc(v)+'">')+'</div>'
+      : '<input id="f-'+k+'"'+(k==='sni'||k==='host'?' list="host-presets"':'')+' value="'+esc(v)+'">')+'</div>'
   ).join('');
 }
 function collectArgs(){
@@ -777,7 +791,8 @@ function fieldHtml(key,label,val,type,secret){
   }
   const v=val==null?'':String(val);
   return '<div><label class="lbl" for="e-'+key+'">'+esc(label)+'</label>'+
-    '<input id="e-'+key+'" type="'+(type||'text')+'" data-edit="'+key+'" data-old="'+esc(v)+'" value="'+esc(v)+'"></div>';
+    '<input id="e-'+key+'" type="'+(type||'text')+'" data-edit="'+key+'" data-old="'+esc(v)+'" value="'+esc(v)+'"'+
+    (key==='host'?' list="host-presets"':'')+'></div>';
 }
 function selectHtml(key,label,val,opts){
   const v=val==null?'':String(val);
@@ -953,7 +968,7 @@ window.addEventListener('scroll',()=>{
 },{passive:true});
 
 /* ---------- 初始化 ---------- */
-renderTabs();renderFields();toggleCustom();
+ensureHostPresets();renderTabs();renderFields();toggleCustom();
 window.addEventListener('load',()=>{
   const id=location.hash.replace(/^#/,'');
   if(id)setTimeout(()=>goSection(id,false),80);

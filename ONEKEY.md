@@ -58,7 +58,7 @@ onekey.sh [-v VERSION] [--reset-web-password] [--web-port PORT] [--web-private]
 | `--web-domain DOMAIN` | 写入证书 SAN 的域名，可多次 |
 | `-h, --help` | 打印帮助并退出，不执行安装 |
 
-**默认行为：公网 HTTPS + 任意 IP 可访问 + 每次安装都重新随机端口，VPS 公网 IP 自动识别，本机内网 IP 自动写入证书 SAN。** 安装完成汇总以红色显示（重定向到文件时自动去掉颜色码）；装完用 `sb web info`（菜单 30）也能看到公网 IP、局域网 IP、地址与端口；密码仅在装完那一刻显示一次，不落盘、之后无法查看。
+**默认行为：公网 HTTPS + 任意 IP 可访问 + 每次安装都重新随机端口，VPS 公网 IP 自动识别，本机内网 IP 自动写入证书 SAN。** 安装完成汇总以浅绿色显示（重定向到文件时自动去掉颜色码）；装完用 `sb web info`（菜单 30）也能看到公网 IP、局域网 IP、地址与端口；密码仅在装完那一刻显示一次，不落盘、之后无法查看。
 
 示例：
 
@@ -96,7 +96,7 @@ bash <(curl -fsSL https://github.com/tekwei/singbox-secure/raw/main/onekey.sh) -
 4. **安装并启动服务**：部署 `sb-web.service`，`daemon-reload`，设置 `sing-box`、`sb-web` 开机自启并重启。
 4b. **公网模式（默认开启）**：用 openssl 签发自签证书（SAN 含 `--ip`/`--domain`）。默认 `open_access=true`（任意 IP 可访问）；传 `--web-allow` 则改为 `allow_cidrs` 白名单；传 `--web-private` 则跳过本步收回本机。切换绑定为 `0.0.0.0` 并重启 `sb-web`；若启动失败自动回滚到本机模式。
 5. **终检**：核对 `sing-box version`、`sing-box check`、两个服务是否 `active`、以及健康检查是否返回正常（本机模式走 `http://127.0.0.1`，公网模式走 `https://127.0.0.1` 并仅在本机自检时跳过证书校验）。任一项失败脚本即报错退出。
-6. **汇总输出**：以红色打印版本、**VPS 公网 IP（自动识别）、局域网 IP（已写入 SAN）、面板端口、访问地址、密码**（密码仅此一次），以及云安全组限制来源的提醒。
+6. **汇总输出**：以浅绿色打印版本、**VPS 公网 IP（自动识别）、局域网 IP（已写入 SAN）、面板端口、访问地址、密码**（密码仅此一次），以及云安全组限制来源的提醒。
 
 ---
 
@@ -104,7 +104,7 @@ bash <(curl -fsSL https://github.com/tekwei/singbox-secure/raw/main/onekey.sh) -
 
 默认公网开放模式的输出：
 
-下面整段汇总在终端里以**红色**显示（输出被重定向到文件时自动去掉颜色码）：
+下面整段汇总在终端里以**浅绿色**显示（输出被重定向到文件时自动去掉颜色码）：
 
 ```text
 ========== 安装完成 ==========

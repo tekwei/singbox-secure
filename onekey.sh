@@ -29,10 +29,10 @@ have() { command -v "$1" >/dev/null 2>&1; }
 # 安装完成汇总用红色显示；管道/重定向时不写 ANSI 码，避免污染日志。
 # SB_FORCE_COLOR=1 可在非 TTY 场景强制着色（便于截图/验证）。
 if [[ -t 1 || ${SB_FORCE_COLOR:-0} == 1 ]]; then
-  C_RED=$'\033[31m'
+  C_SUMMARY=$'\033[92m'   # 浅绿（亮绿），比原来的深红更易读
   C_RESET=$'\033[0m'
 else
-  C_RED=""
+  C_SUMMARY=""
   C_RESET=""
 fi
 
@@ -441,10 +441,10 @@ done
 [[ $OK -eq 1 ]] || die "Web 健康检查失败：$HEALTH_URL"
 log "健康检查通过"
 
-# ---------- 6. 汇总（红色显示） ----------
+# ---------- 6. 汇总（浅绿色显示） ----------
 DISPLAY_HOST=${DETECTED_IP:-你的VPS公网IP}
 {
-  printf '%s' "$C_RED"
+  printf '%s' "$C_SUMMARY"
   printf '\n========== 安装完成 ==========\n'
   printf 'sing-box 版本：%s\n' "$CORE_VER"
   printf 'CLI：sb help（数字快捷键 1-30 可直接敲）\n'
