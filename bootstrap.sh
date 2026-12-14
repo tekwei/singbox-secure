@@ -4,8 +4,8 @@
 # 作用：下载固定提交的源码包，校验核心脚本 SHA256，然后调用真正的 install.sh
 set -euo pipefail
 
-ARCHIVE_URL="https://github.com/tekwei/singbox-secure/archive/f3116c486e62cd8ca5f66d15dad0a73eb06b6d85.tar.gz"
-EXPECT_SB_SHA256="b608be317d409cbc3c23055f4b39b7db1a00afaddf2f86fac09dab1a5d639811"
+ARCHIVE_URL="https://github.com/tekwei/singbox-secure/archive/8690f87b453d8e910e93b3a4b1ae4eda72f067de.tar.gz"
+EXPECT_SB_SHA256="5910b71868f4d4558208003bf9ae3c1e91b36ad43b6d3ed04420af028bbf709c"
 EXPECT_INSTALL_SHA256="8948ee8bb22f49cd41d5d45b947b5be9fbd8614f03e5b1f979bf3953e15df4e7"
 
 TMP=""
