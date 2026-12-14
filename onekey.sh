@@ -10,7 +10,6 @@ EXPECT_SB_SHA256="7bee1c4297ca7d8cf1d347330316d8fcb42e0c39293dd734b028348c09d712
 EXPECT_INSTALL_SHA256="8948ee8bb22f49cd41d5d45b947b5be9fbd8614f03e5b1f979bf3953e15df4e7"
 SBDIR=/etc/sing-box
 WEB_CFG="$SBDIR/web.json"
-WEB_PASS_FILE="$SBDIR/web.pass"
 WEB_PORT=0          # 0=首次安装随机分配（20000-60000），已有配置则保留
 RESET_PW=0
 WEB_PRIVATE=0       # 退回本机 127.0.0.1 模式（默认公网开放）
@@ -47,14 +46,15 @@ while (($#)); do
       printf '全量一键安装：核心 + CLI + Web 面板 + systemd 服务 + 健康检查\n'
       printf '用法：bash <(wget -qO- .../onekey.sh) [选项]\n'
       printf '  -v, --version          指定 sing-box 版本（默认 latest）\n'
-      printf '  --reset-web-password   重新生成面板密码（旧密码立即失效）\n'
+      printf '  --reset-web-password   重置面板密码为 8 位随机（旧密码立即失效，新密码仅显示一次）\n'
       printf '  --web-port PORT        指定面板端口（默认首次安装随机 20000-60000）\n'
       printf '  --web-private          退回本机模式 127.0.0.1:PORT（默认公网任意 IP 可访问）\n'
       printf '  --web-allow CIDR       改用 IP 白名单模式，可多次（如 1.2.3.4/32）\n'
       printf '  --web-ip IP            写入证书 SAN 的公网 IP，可多次；缺省自动探测\n'
       printf '  --web-domain DOMAIN    写入证书 SAN 的域名，可多次\n'
       printf '  默认：公网 HTTPS + 任意 IP 可访问（自签证书），端口随机；\n'
-      printf '  查看地址/端口/密码：sb web info（或管理菜单 30）。\n'
+      printf '  面板密码 8 位随机，仅安装时显示一次，不落盘、之后无法查看；忘记请用 --reset-web-password 重置。\n'
+      printf '  查看地址/端口：sb web info（或管理菜单 30）。\n'
       printf '  安全提醒：面板对全网开放，密码是唯一防线，务必在云安全组限制端口来源。\n'
       exit 0 ;;
     *) die "未知参数：$1" ;;
@@ -146,6 +146,12 @@ fi
 log "3/6 初始化 Web 面板密码与端口"
 WEB_PASS=""
 
+# 迁移：删除旧版本遗留的明文密码文件，确保密码不落盘
+OLD_PASS_FILE="$SBDIR/web.pass"
+if [[ -e $OLD_PASS_FILE ]]; then
+  rm -f "$OLD_PASS_FILE" && log "已清理旧版本遗留的明文密码文件 web.pass"
+fi
+
 # 已有配置时保留原端口（幂等），除非用户用 --web-port 显式指定。
 if [[ -f $WEB_CFG ]] && (( WEB_PORT == 0 )); then
   OLD_PORT=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("port",8090))' "$WEB_CFG" 2>/dev/null || echo 8090)
@@ -153,17 +159,15 @@ if [[ -f $WEB_CFG ]] && (( WEB_PORT == 0 )); then
 fi
 
 if [[ -f $WEB_CFG && $RESET_PW -eq 0 ]]; then
-  log "web.json 已存在，保留原密码与端口 $WEB_PORT（如需重置加 --reset-web-password）"
-  if [[ ! -f $WEB_PASS_FILE ]]; then
-    log "注意：web.pass 不存在，旧密码无法从哈希反推；查看密码请加 --reset-web-password"
-  fi
+  # 密码只以 PBKDF2 哈希存于 web.json，从不落明文；哈希无法反推，故重跑无密码可显示。
+  log "web.json 已存在，保留原密码与端口 $WEB_PORT（原密码不留存，忘记请加 --reset-web-password 重置）"
 else
-  # 一次完成：生成 20 位随机密码、分配可用随机端口、写 web.json（哈希）与 web.pass（明文，0600 root）。
-  # 端口唯一输出给 stdout 供 shell 捕获；密码落 web.pass 供 `sb web info` 读取。
-  WEB_PORT=$(python3 - "$WEB_CFG" "$WEB_PASS_FILE" "$WEB_PORT" <<'PY'
+  # 生成 8 位随机密码、分配可用随机端口、写 web.json（仅哈希）。
+  # 密码经 stdout 传回 shell，仅在本次安装输出一次；不写任何文件、不进审计、不进 HTTP。
+  GEN_OUT=$(python3 - "$WEB_CFG" "$WEB_PORT" <<'PY'
 import sys, os, json, hashlib, secrets, string, socket
-path, pass_path, want_port = sys.argv[1], sys.argv[2], int(sys.argv[3])
-pw = "".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(20))
+path, want_port = sys.argv[1], int(sys.argv[2])
+pw = "".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(8))
 if want_port == 0:
     port = None
     for _ in range(200):
@@ -199,16 +203,16 @@ with open(path, "w", encoding="utf-8") as f:
     json.dump(cfg, f, ensure_ascii=False, indent=2)
     f.write("\n")
 os.chmod(path, 0o600)
-# 明文密码仅 root 可读，供 `sb web info` 查看；不进 web.json、不进审计、不进 HTTP 响应
-with open(pass_path, "w", encoding="utf-8") as f:
-    f.write(pw + "\n")
-os.chmod(pass_path, 0o600)
+# stdout 第一行端口、第二行密码；密码不写文件，只在本次安装显示一次
 print(port)
+print(pw)
 PY
 ) || die "面板密码/端口初始化失败"
+  WEB_PORT=$(printf '%s\n' "$GEN_OUT" | sed -n '1p')
+  WEB_PASS=$(printf '%s\n' "$GEN_OUT" | sed -n '2p')
   [[ $WEB_PORT =~ ^[0-9]+$ ]] || die "随机端口分配失败"
-  WEB_PASS=$(cat "$WEB_PASS_FILE" 2>/dev/null || true)
-  log "Web 面板密码已生成（20 位随机）；端口 $WEB_PORT"
+  [[ ${#WEB_PASS} -eq 8 ]] || die "面板密码生成失败（应为 8 位）"
+  log "Web 面板密码已生成（8 位随机，仅本次显示）；端口 $WEB_PORT"
 fi
 
 # ---------- 4. 安装并启动 systemd 服务 ----------
@@ -303,8 +307,9 @@ else
 fi
 if [[ -n $WEB_PASS ]]; then
   printf '  面板密码：%s\n' "$WEB_PASS"
+  printf '  【重要】密码只显示这一次，不落盘、之后无法查看，请立即保存！\n'
 else
-  printf '  面板密码：沿用原密码（查看：sb web info 或菜单 30）\n'
+  printf '  面板密码：沿用原密码（不留存；忘记请加 --reset-web-password 重置）\n'
 fi
-printf '查看面板信息（地址/端口/密码）：sb web info  或管理菜单输入 30\n'
+printf '查看面板地址/端口：sb web info  或管理菜单输入 30\n'
 printf '================================\n'

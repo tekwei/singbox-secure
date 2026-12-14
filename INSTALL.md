@@ -111,7 +111,7 @@ sb uninstall                       # 需输入 DELETE
 | 23 | update | 更新核心与脚本 | 24 | web setup | 初始化 Web 面板密码 |
 | 25 | web start | 启动 Web 面板 | 26 | uninstall | 卸载 sing-box |
 | 27 | help | 显示帮助菜单 | 28 | gen | 干跑预览（不落盘） |
-| 29 | bin | 原生命令白名单 | 30 | web info | 查看面板端口/地址/密码 |
+| 29 | bin | 原生命令白名单 | 30 | web info | 查看面板地址/端口 |
 
 直接敲 `3` 即 add ss（默认全 auto）；带 name 的可 `8 ss-443`。7/8/9/11 不填 name 时会列出已有配置让你选编号。关键词也可模糊匹配：`8 443`、`sb info VMESS`；多命中会列候选让你选。数字只是命令别名，安全逻辑（确认、备份、check、回滚）完全一致。加 `sb` 前缀（如 `sb 3`）同样有效；卸载时会一并删除这些链接。
 
@@ -151,7 +151,7 @@ python3 /etc/sing-box/web/setup.py -p 8091
 python3 /etc/sing-box/web/server.py --port 8091
 ```
 
-手工 `sb web setup` 启动的是本机模式（`127.0.0.1`），需 SSH 隧道访问。若用**全量一键安装**（`onekey.sh`），面板默认已是公网 HTTPS + 任意 IP 可访问 + 随机端口，用 `sb web info`（数字 30）查看地址、端口与密码。
+手工 `sb web setup` 启动的是本机模式（`127.0.0.1`），需 SSH 隧道访问。若用**全量一键安装**（`onekey.sh`），面板默认已是公网 HTTPS + 任意 IP 可访问 + 随机端口，用 `sb web info`（数字 30）查看地址与端口；面板密码仅在安装时显示一次，不落明文、之后无法查看。
 
 公网模式有三种来源策略（均强制自签 HTTPS，缺证书服务拒绝启动，绝不降级明文）：
 
@@ -165,7 +165,7 @@ sudo sb web public disable
 sudo systemctl restart sb-web
 ```
 
-`--ip` 是写入证书 SAN 的 VPS 公网 IP；可用 `sudo sb web allow add/remove/list` 管理白名单。`sb web info`（或菜单 30）查看端口/地址/密码，密码来自 `/etc/sing-box/web.pass`（0600 root 明文，仅 root 可读）。一键安装的端口随机分配（20000–60000），可用 `--web-port PORT` 指定、重跑保留原端口。公网模式为自签证书，浏览器会有安全警告属正常；**任意来源模式下密码是唯一防线**，务必在云安全组仅放行你自己的 IP 访问面板端口。
+`--ip` 是写入证书 SAN 的 VPS 公网 IP；可用 `sudo sb web allow add/remove/list` 管理白名单。`sb web info`（或菜单 30）查看地址与端口，不含密码。一键安装的端口随机分配（20000–60000），可用 `--web-port PORT` 指定、重跑保留原端口。面板密码为 8 位随机，只以 PBKDF2 哈希存于 `web.json`（0600），不落明文、无法查看，安装/重置时仅显示一次；忘记请用 `onekey.sh --reset-web-password` 重置。公网模式为自签证书，浏览器会有安全警告属正常；**任意来源模式下密码是唯一防线**，务必在云安全组仅放行你自己的 IP 访问面板端口。
 
 面板功能：登录后可查看状态/配置列表/链接/详情，**点击「编辑」修改端口、密码、加密方式、域名、路径**（只提交变化项，每项独立备份并通过 `sing-box check` 后重启），**点击「二维码」查看可扫描图片**（后端 `/api/qr.png` 实时生成，纯标准库，不联网），增删配置仍保留二次确认。二维码生成器支持版本 1–15 / 纠错 M，超长链接会明确报错。
 

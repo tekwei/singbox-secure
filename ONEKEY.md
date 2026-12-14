@@ -50,7 +50,7 @@ onekey.sh [-v VERSION] [--reset-web-password] [--web-port PORT] [--web-private]
 | 参数 | 作用 |
 |---|---|
 | `-v, --version VERSION` | 指定 sing-box 核心版本，透传给 `install.sh`。**必须带 `v` 前缀**，例如 `-v v1.14.9`；省略则自动安装 latest |
-| `--reset-web-password` | 重新生成面板密码并写入 `/etc/sing-box/web.pass`（旧密码立即失效） |
+| `--reset-web-password` | 重置面板密码为新的 8 位随机密码（旧密码立即失效；新密码仅显示一次，不落盘） |
 | `--web-port PORT` | 指定面板端口（1024–65535）。默认首次安装随机分配 20000–60000；重跑保留原端口 |
 | `--web-private` | 退回本机模式 `127.0.0.1:PORT`（默认公网任意 IP 可访问） |
 | `--web-allow CIDR` | 改用 IP 白名单模式，可多次；如 `--web-allow 1.2.3.4/32`。与默认"任意来源"二选一 |
@@ -58,7 +58,7 @@ onekey.sh [-v VERSION] [--reset-web-password] [--web-port PORT] [--web-private]
 | `--web-domain DOMAIN` | 写入证书 SAN 的域名，可多次 |
 | `-h, --help` | 打印帮助并退出，不执行安装 |
 
-**默认行为：公网 HTTPS + 任意 IP 可访问 + 随机端口。** 装完用 `sb web info`（菜单 30）看地址/端口/密码。
+**默认行为：公网 HTTPS + 任意 IP 可访问 + 随机端口。** 装完用 `sb web info`（菜单 30）看地址/端口；密码仅在装完那一刻显示一次，不落盘、之后无法查看。
 
 示例：
 
@@ -92,11 +92,11 @@ bash <(curl -fsSL https://github.com/tekwei/singbox-secure/raw/main/onekey.sh) -
 
 1. **下载并校验源码**：从固定提交取源码包，校验 `sb` 与 `install.sh` 的 SHA256。任一不符立即中止，防止下载被篡改。依赖安装（apt）与源码下载并行执行，缩短全新 VPS 的安装时间。
 2. **安装核心与 CLI**：调用 `install.sh`，从 GitHub Releases 下载 sing-box（断点续传）并用 `asset.digest` 做第二次 SHA256 校验；安装 `/usr/local/bin/sb`、`/etc/sing-box/` 目录树及数字快捷键入口 `1`–`30`。
-3. **初始化 Web 面板密码与端口**：生成 20 位纯字母数字随机密码，PBKDF2（20 万次迭代）写入 `/etc/sing-box/web.json`（600），明文写入 `/etc/sing-box/web.pass`（600，供 `sb web info` 查看）；首次安装随机分配面板端口（20000–60000，避开占用），重跑保留原端口。
+3. **初始化 Web 面板密码与端口**：生成 8 位纯字母数字随机密码，PBKDF2（20 万次迭代）写入 `/etc/sing-box/web.json`（600），**不保存任何明文文件**；密码经 stdout 传回，仅在本次安装显示一次，之后无法查看。首次安装随机分配面板端口（20000–60000，避开占用），重跑保留原端口。
 4. **安装并启动服务**：部署 `sb-web.service`，`daemon-reload`，设置 `sing-box`、`sb-web` 开机自启并重启。
 4b. **公网模式（默认开启）**：用 openssl 签发自签证书（SAN 含 `--ip`/`--domain`）。默认 `open_access=true`（任意 IP 可访问）；传 `--web-allow` 则改为 `allow_cidrs` 白名单；传 `--web-private` 则跳过本步收回本机。切换绑定为 `0.0.0.0` 并重启 `sb-web`；若启动失败自动回滚到本机模式。
 5. **终检**：核对 `sing-box version`、`sing-box check`、两个服务是否 `active`、以及健康检查是否返回正常（本机模式走 `http://127.0.0.1`，公网模式走 `https://127.0.0.1` 并仅在本机自检时跳过证书校验）。任一项失败脚本即报错退出。
-6. **汇总输出**：打印版本、**面板端口、访问地址、密码**，以及云安全组限制来源的提醒。
+6. **汇总输出**：打印版本、**面板端口、访问地址、密码**（密码仅此一次），以及云安全组限制来源的提醒。
 
 ---
 
@@ -114,25 +114,26 @@ Web 面板：公网 HTTPS（自签证书 + 任意 IP 可访问）
   浏览器会提示自签证书警告，属正常，继续访问即可
   【安全提醒】面板对全网开放，密码是唯一防线！
   请在云安全组/防火墙限制 43821/tcp 的来源 IP（强烈建议）
-  面板密码：xxxxxxxxxxxxxxxxxxxx
-查看面板信息（地址/端口/密码）：sb web info  或管理菜单输入 30
+  面板密码：Ab3dE7fG
+  【重要】密码只显示这一次，不落盘、之后无法查看，请立即保存！
+查看面板地址/端口：sb web info  或管理菜单输入 30
 ================================
 ```
 
-端口是随机的（20000–60000），每次首次安装都不同。**密码同时写入 `/etc/sing-box/web.pass`**，忘记时用 `sb web info`（菜单 30）随时查看；也可用 `--reset-web-password` 重新生成。
+端口是随机的（20000–60000），每次首次安装都不同。**面板密码为 8 位随机，只显示这一次，不保存明文**：请立即记下；忘记后用 `--reset-web-password` 重置（新密码同样只显示一次）。重跑安装会保留原端口，但原密码无法找回。
 
 ---
 
 ## 6. 登录 Web 面板
 
-默认安装后即可从任意 IP 访问。用第 5 节输出的地址（或 `sudo sb web info` 重新查看）：
+默认安装后即可从任意 IP 访问。用第 5 节输出的地址（或 `sudo sb web info` 重新查看地址/端口），密码用安装时显示的那一次：
 
 ```text
 === Web 面板信息 ===
   访问模式：任意 IP（公网开放）
   监听地址：0.0.0.0:43821
   访问地址：https://你的VPS公网IP:43821
-  面板密码：xxxxxxxxxxxxxxxxxxxx
+  面板密码：不保存明文、无法查看；忘记请用 --reset-web-password 重置（新密码仅显示一次）
 ```
 
 浏览器打开该 https 地址，自签证书警告属正常，继续访问并输入密码登录。
@@ -161,16 +162,16 @@ ssh -L <面板端口>:127.0.0.1:<面板端口> root@你的VPS
 
 管理公网开关：`sudo sb web public enable --any`（开放任意来源）/ `sudo sb web public enable --allow CIDR`（白名单）/ `sudo sb web public disable`（收回本机），每次变更需 `sudo systemctl restart sb-web`。
 
-**安全边界（务必阅读）：** 面板可执行 `add/del/change` 写操作，等价于代理服务完整控制权。默认公网开放模式下，**密码是唯一防线**：①务必在云安全组/防火墙只放行你自己的 IP 访问面板端口；②面板传输强制 HTTPS（缺证书时服务拒绝启动，绝不降级明文）；③`/etc/sing-box/web.pass` 以 0600 保存明文密码，仅 root 可读。若改为白名单模式，宽带 IP 变动时需同步更新白名单。安全要求高的场景建议改用 Cloudflare Tunnel（源站零端口暴露）。
+**安全边界（务必阅读）：** 面板可执行 `add/del/change` 写操作，等价于代理服务完整控制权。默认公网开放模式下，**密码是唯一防线**：①务必在云安全组/防火墙只放行你自己的 IP 访问面板端口；②面板传输强制 HTTPS（缺证书时服务拒绝启动，绝不降级明文）；③密码只以 PBKDF2 哈希存于 `web.json`（0600），不落明文、无法查看，安装/重置时仅显示一次。若改为白名单模式，宽带 IP 变动时需同步更新白名单。安全要求高的场景建议改用 Cloudflare Tunnel（源站零端口暴露）。
 
 ---
 
 ## 7. 幂等性与密码管理
 
-- **重复执行保留密码与端口**：再次运行 `onekey.sh` 时，若 `web.json` 已存在，脚本会**保留原密码与端口**，不会把你锁在外面，也不会更换端口。
-- **查看密码**：`sudo sb web info`（或菜单 30）随时查看地址、端口与密码（读 `/etc/sing-box/web.pass`）。
-- **需要重置密码**：加 `--reset-web-password`，生成新密码覆盖 web.pass 与哈希，旧密码立即失效。
-- **改端口**：加 `--web-port 新端口` 重跑安装（保留密码）；或 `sb web public enable --port 新端口` 后重启（需确认该端口未被占用）。
+- **重复执行保留端口**：再次运行 `onekey.sh` 时，若 `web.json` 已存在，脚本会**保留原端口**，不会更换端口；原密码不落明文、无法查看，仍可继续登录（前提是你记得住）。
+- **查看地址/端口**：`sudo sb web info`（或菜单 30）查看地址与端口；密码不保存明文、无法查看。
+- **需要重置密码**：加 `--reset-web-password`，生成新的 8 位随机密码覆盖哈希，旧密码立即失效；新密码仅显示一次，请立即保存。
+- **改端口**：加 `--web-port 新端口` 重跑安装（原密码仍有效）；或 `sb web public enable --port 新端口` 后重启（需确认该端口未被占用）。
 - **核心版本**：重复执行等同重新安装核心（保留已有配置与备份目录），可以用 `-v` 升级或降级核心；不指定则跟随 latest。
 
 ---
@@ -185,7 +186,8 @@ ssh -L <面板端口>:127.0.0.1:<面板端口> root@你的VPS
 | `ERROR: sing-box 配置检查未通过` | 配置损坏，用 `sb rollback` 回滚到上一个快照后排查 |
 | `ERROR: sb-web 服务未运行` | 查看 `journalctl -u sb-web -n 50 --no-pager`，常见为面板端口被占用；端口用 `sb web info` 查 |
 | `ERROR: Web 健康检查失败` | 确认 `sb-web` 为 active、面板端口未被占用，再重跑 |
-| 忘记面板地址/端口/密码 | `sudo sb web info`（菜单 30）查看；密码丢失且未存明文时用 `--reset-web-password` |
+| 忘记面板地址/端口 | `sudo sb web info`（菜单 30）查看；密码不存明文、无法找回 |
+| 忘记面板密码 | 用 `--reset-web-password` 重置为新的 8 位密码（仅显示一次）；之后用新密码登录 |
 | 浏览器打不开面板 | ①确认云安全组已放行面板端口；②`sb web info` 看实际端口；③确认是 `https://` 而非 `http://` |
 
 服务与日志排查命令（端口用 `sb web info` 查看，下面 `<PORT>` 替换为实际值）：

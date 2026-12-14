@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""sb web info - 显示 Web 面板的访问地址、端口与密码（仅本机 root 可读）。
+"""sb web info - 显示 Web 面板的访问模式、监听地址与访问地址。
 
 安全说明：
-  - 本脚本由 sb CLI 以 root 调用，直接读取 web.json 与 web.pass，
-    密码不经过 HTTP 接口、不写审计日志、不出现在进程参数中。
-  - web.pass 为 0600 root:root 的明文密码文件，仅为满足"查看密码"需求；
-    如该文件不存在（旧版本安装或手工 setup），会明确提示如何重建。
+  - 本脚本由 sb CLI 以 root 调用，直接读取 web.json。
+  - 面板密码只以 PBKDF2 哈希存储，不落明文、无法查看；忘记密码请用
+    onekey.sh --reset-web-password 重置（新密码仅在重置那一刻显示一次）。
 """
 import argparse
 import ipaddress
@@ -16,7 +15,6 @@ import socket
 import sys
 
 DEFAULT_CONFIG = "/etc/sing-box/web.json"
-PASS_FILE = "/etc/sing-box/web.pass"
 
 
 def detect_public_ip():
@@ -41,22 +39,9 @@ def detect_public_ip():
     return ""
 
 
-def read_password(path, cfg):
-    """优先读明文文件；不存在则尝试从密码哈希提示无法还原。"""
-    try:
-        with open(path, encoding="utf-8") as f:
-            pw = f.read().strip()
-        if pw:
-            return pw, None
-    except OSError:
-        pass
-    return "", "未找到明文密码文件 %s（旧版本不会保存明文，无法从哈希反推）" % path
-
-
 def main():
     ap = argparse.ArgumentParser(description="查看 Web 面板访问信息")
     ap.add_argument("-c", "--config", default=DEFAULT_CONFIG)
-    ap.add_argument("--pass-file", default=PASS_FILE)
     a = ap.parse_args()
 
     if not os.path.isfile(a.config):
@@ -82,8 +67,6 @@ def main():
     ip = detect_public_ip() if public else ""
     display_host = ip or "<VPS公网IP>"
 
-    pw, pw_err = read_password(a.pass_file, cfg)
-
     print("=== Web 面板信息 ===")
     print("  访问模式：%s" % access)
     print("  监听地址：%s:%d" % (host, port))
@@ -95,11 +78,7 @@ def main():
     else:
         print("  访问地址：%s://127.0.0.1:%d" % (scheme, port))
         print("  SSH 隧道：ssh -L %d:127.0.0.1:%d root@你的VPS" % (port, port))
-    if pw:
-        print("  面板密码：%s" % pw)
-    else:
-        print("  面板密码：%s" % pw_err)
-        print("            重置：bash <(wget -qO- https://github.com/tekwei/singbox-secure/raw/main/onekey.sh) --reset-web-password")
+    print("  面板密码：不保存明文、无法查看；忘记请用 --reset-web-password 重置（新密码仅显示一次）")
 
 
 if __name__ == "__main__":

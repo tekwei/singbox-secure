@@ -172,7 +172,7 @@ interactive_menu() {
  27) help            显示帮助菜单
  28) gen             干跑生成 JSON
  29) bin             透传原生命令
- 30) web info        查看面板端口/地址/密码
+ 30) web info        查看面板地址/端口（密码不留存）
 EOF
 )
     if [[ -z $RESET ]]; then
@@ -727,7 +727,7 @@ sb v$VERSION  (安全优先的 sing-box 管理 CLI)
   sb web public enable --allow CIDR  开启公网 HTTPS + IP 白名单
   sb web public disable       关闭公网，收回 127.0.0.1
   sb web allow add|remove|list  管理公网来源 IP 白名单
-  sb web info                 查看面板端口/地址/密码（仅 root）
+  sb web info                 查看面板地址/端口（密码不留存，忘记请重置）
   sb uninstall                卸载（需输入 DELETE）
 
 数字快捷键（直接敲数字即可，如「3」或「3 19443 auto」；加 sb 前缀也可）：
@@ -760,7 +760,7 @@ sb v$VERSION  (安全优先的 sing-box 管理 CLI)
   27) help            显示本帮助菜单
   28) gen             干跑生成 JSON，不落盘、不重启
   29) bin             白名单透传 sing-box 原生命令
-  30) web info        查看面板端口/地址/密码（仅 root）
+  30) web info        查看面板地址/端口（密码不留存，忘记请重置）
 
 安全约定：
   --force  跳过确认（自动化场景慎用）

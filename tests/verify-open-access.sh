@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# verify-open-access.sh - 验证公网开放模式（任意 IP）+ 随机端口 + web.pass 查看
+# verify-open-access.sh - 验证公网开放模式（任意 IP）+ 随机端口 + 密码不落明文
 # 用临时目录 + 高端口，不触碰真实安装。在 WSL/Linux 下运行。
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -33,7 +33,6 @@ import sys,json
 json.dump({"host":"127.0.0.1","port":int(sys.argv[3]),"password_hash":sys.argv[2],
            "sb_bin":"/usr/local/bin/sb","audit_log":sys.argv[1]+".audit"},open(sys.argv[1],"w"))
 PY
-printf '%s\n' "$PW" > "$TMP/web.pass"; chmod 600 "$TMP/web.pass"
 
 # 开启开放模式：--any，无白名单
 python3 "$WEB/public.py" -c "$WEB/web.json" enable --any --ip 127.0.0.1 --cert-dir "$TMP/certs" --port "$PORT" >/dev/null 2>&1 \
@@ -77,12 +76,19 @@ PY
 curl -fsS -k "https://127.0.0.1:$PORT/" | grep -q "ANY SOURCE" \
   && pass "首页显示 ANY SOURCE 文案" || fail "首页文案未切换"
 
-# 登录 + 查看信息（web.pass 由 CLI 读，不经 HTTP）
+# 登录 + 查看信息（密码不落明文，panelinfo 只显示地址/端口）
 curl -fsS -k -c "$TMP/cookie" -H 'Content-Type: application/json' \
   -d '{"password":"'"$PW"'"}' "https://127.0.0.1:$PORT/api/login" >/dev/null \
   && pass "开放模式密码登录成功" || fail "密码登录失败"
-python3 "$WEB/panelinfo.py" -c "$WEB/web.json" --pass-file "$TMP/web.pass" | grep -q "$PW" \
-  && pass "panelinfo 可查看端口与密码" || fail "panelinfo 查看失败"
+INFO=$(python3 "$WEB/panelinfo.py" -c "$WEB/web.json")
+printf '%s\n' "$INFO" | grep -q "访问地址" \
+  && pass "panelinfo 可查看地址与端口" || fail "panelinfo 查看地址失败"
+printf '%s\n' "$INFO" | grep -q "$PW" \
+  && fail "panelinfo 竟显示明文密码" || pass "panelinfo 不显示明文密码"
+printf '%s\n' "$INFO" | grep -q "无法查看" \
+  && pass "panelinfo 提示密码无法查看/需重置" || fail "panelinfo 缺少重置提示"
+[[ ! -e "$TMP/web.pass" ]] \
+  && pass "未生成 web.pass 明文文件" || fail "仍存在 web.pass 明文文件"
 
 kill "$SPID" 2>/dev/null || true
 wait "$SPID" 2>/dev/null || true
