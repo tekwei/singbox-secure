@@ -5,9 +5,9 @@
 #   bash <(curl -fsSL https://github.com/tekwei/singbox-secure/raw/main/onekey.sh)
 set -euo pipefail
 
-ARCHIVE_URL="https://github.com/tekwei/singbox-secure/archive/8690f87b453d8e910e93b3a4b1ae4eda72f067de.tar.gz"
-EXPECT_SB_SHA256="5910b71868f4d4558208003bf9ae3c1e91b36ad43b6d3ed04420af028bbf709c"
-EXPECT_INSTALL_SHA256="8948ee8bb22f49cd41d5d45b947b5be9fbd8614f03e5b1f979bf3953e15df4e7"
+ARCHIVE_URL="https://github.com/tekwei/singbox-secure/archive/54680d0db12fcb9a8e92fa3bab1948c53baded95.tar.gz"
+EXPECT_SB_SHA256="91b14c270d909b213d7877b69e416509478f4c5660b965878ee44d50848c9372"
+EXPECT_INSTALL_SHA256="05317b2e3104b44c2f9f9312c6dde5b77dfbcbdae8c717dc4d66bbd074b3d392"
 SBDIR=/etc/sing-box
 WEB_CFG="$SBDIR/web.json"
 WEB_PORT=0          # 0=首次安装随机分配（20000-60000），已有配置则保留
