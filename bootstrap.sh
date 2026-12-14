@@ -4,7 +4,7 @@
 # 作用：下载固定提交的源码包，校验核心脚本 SHA256，然后调用真正的 install.sh
 set -euo pipefail
 
-ARCHIVE_URL="https://github.com/tekwei/singbox-secure/archive/130b2e917199e3f52c4905c01739a42615d51da3.tar.gz"
+ARCHIVE_URL="https://github.com/tekwei/singbox-secure/archive/0ca810e6a72a47639f7cd9cb9ba5fdf1a08614c9.tar.gz"
 EXPECT_SB_SHA256="91b14c270d909b213d7877b69e416509478f4c5660b965878ee44d50848c9372"
 EXPECT_INSTALL_SHA256="05317b2e3104b44c2f9f9312c6dde5b77dfbcbdae8c717dc4d66bbd074b3d392"
 
@@ -76,8 +76,8 @@ e8a7eeefeb49de89beeb57657b7257bebd942fcf15d4cbf02421150c1557d9f6  lib/common.sh
 1ba4db43dc2226711a8857766e57107218b2f37d090756e539213033bcdd31ef  lib/protocols.sh
 d162dc7f45bc3f9b04ab9f1c6e7b71c07e1e5416e90bbce8a8e2c78e3b1b167d  web/server.py
 5374b701dbc128b26776ebdaab0558d61cca58d7499207776d7495838796ae53  web/setup.py
-7a0f66b17db799a09260c576f98a167927154cd096f958530646f42578d8b3e4  web/public.py
-bf22c5131e4a07f9a6a8dd103021abdee831745fae9e557afc20cbd24975e650  web/panelinfo.py
+c91029a3ca4e3cc110c4fe813e83c24560c1a394bf4e1f485bc24605937d554f  web/public.py
+df2cf0d50edf2b57723dac0e0fd32e21a27911072fd661195c7e2b5a411af200  web/panelinfo.py
 a2d6d31a3e14517089b915cd2cfb639b1ced4d221d50521dc624c7995888a7c4  web/qrcode.py
 67725ff29face98f2d8f0473ce60b9c47be004195bed600fa81a63020ee38ee7  web/index.html
 de221df993fbb43dab914312b26b0e09958479372c053aa997ec9ae71465d090  systemd/sing-box.service
