@@ -105,15 +105,18 @@ prompt_name() {
   local i=1
   for t in "${tags[@]}"; do printf '  %d) %s\n' "$i" "$t" >&2; ((i++)); done
   local ans
-  printf '输入编号或 tag: ' >&2; read -r ans || die "已取消"
-  if [[ $ans =~ ^[0-9]+$ ]] && (( ans>=1 && ans<=${#tags[@]} )); then
-    printf '%s' "${tags[$((ans-1))]}"
+  read_index ans '输入编号或 tag: ' || die "已取消"
+  if [[ $ans =~ ^[0-9]+$ ]] && (( 10#$ans>=1 && 10#$ans<=${#tags[@]} )); then
+    printf '%s' "${tags[$((10#$ans-1))]}"
   else
     [[ -n $ans ]] || die "已取消"
     printf '%s' "$ans"
   fi
 }
 
+# 中文输入法可能输入全角数字、或带前导零（如 08），先归一化再判断。
+cmd=$(_normalize_digits "$cmd")
+[[ $cmd =~ ^[0-9]+$ ]] && cmd=$(_strip_leading_zero "$cmd")
 if [[ $cmd =~ ^[0-9]+$ ]]; then
   number_to_seq "$cmd" || die "无效编号：$cmd（运行 sb 查看编号菜单）"
   # 需要 name 的编号：未提供时交互选择
@@ -183,7 +186,7 @@ EOF
       done <<< "$menu"
     fi
     printf '%s输入编号（回车退出）: %s' "$BRIGHT" "$RESET"
-    IFS= read -r ans || return 0
+    read_index ans || return 0
     [[ -n $ans ]] || return 0
     if [[ ! $ans =~ ^[0-9]+$ ]] || ! number_to_seq "$ans"; then
       warn "无效编号：$ans（1-30）"; continue
@@ -195,18 +198,20 @@ EOF
       10)
         argv+=("$(prompt_name "")")
         printf '变更项 (port/id/pass/host/path/method/name): ' >&2
-        IFS= read -r extra || return 0
+        read_input extra || return 0
+        extra=$(_normalize_digits "$extra")
         [[ -n $extra ]] || { warn "已取消"; continue; }
         argv+=("$extra")
         printf '新值 (auto=自动生成): ' >&2
-        IFS= read -r extra || return 0
+        read_input extra || return 0
+        extra=$(_normalize_digits "$extra")
         argv+=("${extra:-auto}") ;;
     esac
     read -r -a pre <<< "$seq"
     printf '%s[执行] %s %s%s\n' "$BRIGHT" "$seq" "${argv[*]:-}" "$RESET" >&2
     dispatch "${pre[@]}" "${argv[@]}" || warn "命令执行失败"
     printf '\n%s按回车返回菜单，输入 q 退出: %s' "$BRIGHT" "$RESET"
-    IFS= read -r cont || return 0
+    read_input cont || return 0
     [[ $cont == [qQ] ]] && return 0
   done
 }
@@ -604,8 +609,7 @@ cmd_rollback(){
   local id=${1:-}
   if [[ -z $id && $FORCE -eq 0 ]]; then
     backup_list
-    printf '输入备份 ID（回车用最近一次）: ' >&2
-    read -r id || true
+    read_input id '输入备份 ID（回车用最近一次）: ' || true
   fi
   confirm "确认回滚到 '${id:-最近备份}'？当前配置将被覆盖" || { log "已取消"; return 0; }
   rollback "$id"
@@ -647,7 +651,7 @@ cmd_bbr() {
 cmd_uninstall() {
   printf '\n*** 警告：将删除 sing-box 全部配置、证书、备份与二进制 ***\n' >&2
   confirm "确认卸载？" || { log "已取消"; return 0; }
-  local ans; printf '请输入 DELETE 以继续: ' >&2; read -r ans || return 1
+  local ans; read_input ans '请输入 DELETE 以继续: ' || return 1
   [[ $ans == DELETE ]] || die "确认串不匹配，已取消"
   # 同时停止并移除 Web 面板服务，避免残留开机自启指向已删除的 server.py
   local WEBUNIT=/etc/systemd/system/sb-web.service

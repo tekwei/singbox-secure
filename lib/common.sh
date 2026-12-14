@@ -63,6 +63,49 @@ need_root() { [[ $EUID -eq 0 ]] || die "需要 root 权限（sudo -i 后执行�
 need_cmd()  { command -v "$1" >/dev/null 2>&1 || die "缺少依赖：$1"; }
 have_cmd()  { command -v "$1" >/dev/null 2>&1; }
 
+# ---------- 交互输入健壮性 ----------
+# 全角数字（中文输入法常见）转半角。用纯字符串替换，与 locale 无关
+# （tr 在非 UTF-8 locale 下按字节处理，会把全角数字转成乱码，故不用 tr）。
+_normalize_digits() {
+  local s=${1-}
+  s=${s//０/0}; s=${s//１/1}; s=${s//２/2}; s=${s//３/3}; s=${s//４/4}
+  s=${s//５/5}; s=${s//６/6}; s=${s//７/7}; s=${s//８/8}; s=${s//９/9}
+  printf '%s' "$s"
+}
+# 去前导零，避免 bash 算术把 "08"/"09" 当八进制而报 "value too great for base"。
+# 空串保持空（菜单靠空输入退出），单个 0 保留。
+_strip_leading_zero() {
+  local s=${1-}
+  [[ -z $s ]] && return 0
+  s="${s#"${s%%[!0]*}"}"
+  [[ -z $s ]] && s=0
+  printf '%s' "$s"
+}
+# 交互式读取一行。TTY 下启用 readline 行编辑（-e）：退格/DEL 改字、↑↓ 历史、
+# Home/End 均正常；非 TTY（Web/Cron/管道）退化为普通 read -r，不产生转义码、不阻塞。
+# 用法：read_input 变量名 [提示语]
+read_input() {
+  local __ri_var=$1 __ri_prompt=${2-} __ri_line=
+  [[ -n $__ri_prompt ]] && printf '%s' "$__ri_prompt" >&2
+  if [[ -t 0 ]]; then
+    IFS= read -r -e __ri_line || return 1
+  else
+    IFS= read -r __ri_line || return 1
+  fi
+  printf -v "$__ri_var" '%s' "$__ri_line"
+}
+# 读取编号/数字输入：在 read_input 基础上做全角→半角、去首尾空白、去前导零。
+# 用法：read_index 变量名 [提示语]
+read_index() {
+  local __rx_var=$1 __rx_prompt=${2-} __rx_s=
+  read_input __rx_s "$__rx_prompt" || return 1
+  __rx_s=$(_normalize_digits "$__rx_s")
+  __rx_s="${__rx_s#"${__rx_s%%[![:space:]]*}"}"
+  __rx_s="${__rx_s%"${__rx_s##*[![:space:]]}"}"
+  __rx_s=$(_strip_leading_zero "$__rx_s")
+  printf -v "$__rx_var" '%s' "$__rx_s"
+}
+
 # ---------- 确认：默认拒绝 ----------
 # 用法：confirm "删除配置 X?" || return 1
 confirm() {
@@ -70,7 +113,7 @@ confirm() {
   [[ ${FORCE:-0} == 1 ]] && { warn "已通过 --force 跳过确认"; return 0; }
   [[ ! -t 0 ]] && die "非交互环境且未指定 --force，拒绝执行危险操作"
   printf '%s [y/N]: ' "$prompt" >&2
-  IFS= read -r ans || return 1
+  read_input ans || return 1
   case $ans in [yY]|[yY][eE][sS]) return 0;; *) return 1;; esac
 }
 
