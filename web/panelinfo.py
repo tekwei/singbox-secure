@@ -12,21 +12,54 @@ import ipaddress
 import json
 import os
 import socket
+import subprocess
 import sys
+import urllib.request
 
 DEFAULT_CONFIG = "/etc/sing-box/web.json"
+PUBLIC_IP_ENDPOINTS = (
+    "https://api.ipify.org",
+    "https://ifconfig.me/ip",
+    "https://icanhazip.com",
+    "https://ipinfo.io/ip",
+)
+
+
+def valid_public_ipv4(text):
+    """只接受合法、可路由的公网 IPv4；其余一律视为无效。"""
+    text = (text or "").strip()
+    try:
+        addr = ipaddress.ip_address(text)
+    except ValueError:
+        return ""
+    if addr.version == 4 and addr.is_global and not addr.is_private:
+        return text
+    return ""
 
 
 def detect_public_ip():
-    """尽力探测公网 IP（UDP 路由法，不实际发包）；失败返回空串。"""
+    """自动识别 VPS 公网 IP。
+
+    优先查询外部服务（可穿过 VPS 常见的 NAT/内网网卡），再退回 UDP 路由法
+    与 hostname -I。失败返回空串，由调用方决定是否显示占位符。
+    """
+    for url in PUBLIC_IP_ENDPOINTS:
+        try:
+            with urllib.request.urlopen(url, timeout=3) as r:
+                ip = valid_public_ipv4(r.read(64).decode("ascii", "ignore"))
+            if ip:
+                return ip
+        except Exception:
+            pass
+
     for target in ("8.8.8.8", "1.1.1.1"):
         s = None
         try:
             s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             s.settimeout(1)
             s.connect((target, 53))
-            ip = s.getsockname()[0]
-            if ip and not ipaddress.ip_address(ip).is_private:
+            ip = valid_public_ipv4(s.getsockname()[0])
+            if ip:
                 return ip
         except (OSError, ValueError):
             pass
@@ -36,6 +69,15 @@ def detect_public_ip():
                     s.close()
                 except OSError:
                     pass
+
+    try:
+        out = subprocess.check_output(["hostname", "-I"], text=True, timeout=2)
+        for token in out.split():
+            ip = valid_public_ipv4(token)
+            if ip:
+                return ip
+    except Exception:
+        pass
     return ""
 
 
@@ -64,12 +106,20 @@ def main():
     else:
         access = "仅本机（SSH 隧道）"
 
-    ip = detect_public_ip() if public else ""
+    # 安装时已把自动识别的公网 IP 写入 web.json，优先使用，避免每次查询外网。
+    ip = valid_public_ipv4(str(cfg.get("public_ip", "")))
+    if public and not ip:
+        ip = detect_public_ip()
     display_host = ip or "<VPS公网IP>"
 
     print("=== Web 面板信息 ===")
     print("  访问模式：%s" % access)
     print("  监听地址：%s:%d" % (host, port))
+    if public:
+        print("  VPS 公网 IP：%s%s" % (
+            display_host,
+            "" if ip else "（未识别，请用 onekey.sh --web-ip 指定）",
+        ))
     if public:
         print("  访问地址：%s://%s:%d" % (scheme, display_host, port))
         if mode:

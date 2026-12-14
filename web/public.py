@@ -48,25 +48,29 @@ def save_cfg(path, cfg):
 
 
 def detect_public_ip():
-    """尽力探测本机公网 IP：优先 UDP 路由法（不实际发包），失败返回空串。
-
-    注意：该方法在 NAT 后拿到的是出口 IP，多数 VPS 环境准确；
-    若不准确，请用 --ip 显式指定。
-    """
+    """自动识别公网 IP：复用 panelinfo 实现，失败时退回 UDP 路由法。"""
+    try:
+        from panelinfo import detect_public_ip as _detect
+        return _detect()
+    except Exception:
+        pass
     for target in ("8.8.8.8", "1.1.1.1"):
+        s = None
         try:
             s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             s.settimeout(1)
             s.connect((target, 53))
             ip = s.getsockname()[0]
-            s.close()
-            if ip and not ip.startswith(("127.", "10.", "192.168.", "172.")):
+            if ip and not ipaddress.ip_address(ip).is_private:
                 return ip
-        except OSError:
-            try:
-                s.close()
-            except Exception:
-                pass
+        except (OSError, ValueError):
+            pass
+        finally:
+            if s is not None:
+                try:
+                    s.close()
+                except OSError:
+                    pass
     return ""
 
 
@@ -159,6 +163,7 @@ def cmd_enable(a):
         sys.exit("ERROR: 请指定至少一条 --allow CIDR（如 1.2.3.4/32），或用 --any 开放任意来源")
 
     ips = list(a.ip or [])
+    detected = ""
     if not ips:
         detected = detect_public_ip()
         if detected:
@@ -175,6 +180,15 @@ def cmd_enable(a):
     cfg["port"] = a.port if a.port else int(cfg.get("port", 8090))
     cfg["tls_cert"] = cert
     cfg["tls_key"] = key
+    # 记录自动识别/显式指定的公网 IP，供 sb web info 直接显示。
+    # 注意：开放模式下没有可用 IP 时会用 127.0.0.1 填 SAN，不能把它当成公网 IP 存下来。
+    ip_hint = (ips[0] if ips else "").strip()
+    try:
+        addr = ipaddress.ip_address(ip_hint)
+        if addr.version == 4 and addr.is_global:
+            cfg["public_ip"] = ip_hint
+    except ValueError:
+        pass
     if a.any:
         cfg["open_access"] = True
         cfg.pop("allow_cidrs", None)

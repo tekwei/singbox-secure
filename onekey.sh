@@ -10,18 +10,101 @@ EXPECT_SB_SHA256="91b14c270d909b213d7877b69e416509478f4c5660b965878ee44d50848c93
 EXPECT_INSTALL_SHA256="05317b2e3104b44c2f9f9312c6dde5b77dfbcbdae8c717dc4d66bbd074b3d392"
 SBDIR=/etc/sing-box
 WEB_CFG="$SBDIR/web.json"
-WEB_PORT=0          # 0=首次安装随机分配（20000-60000），已有配置则保留
+WEB_PORT=0          # 0=每次安装都重新随机分配（20000-60000），并避开上一次端口
 RESET_PW=0
 WEB_PRIVATE=0       # 退回本机 127.0.0.1 模式（默认公网开放）
 WEB_ALLOW_MODE=0    # 给了 --web-allow 则用白名单模式，否则任意来源
 PUBLIC_ALLOW=()
 PUBLIC_IP=()
 PUBLIC_DOMAIN=()
+DETECTED_IP=""      # 自动识别（或显式指定）的 VPS 公网 IP
+IP_SOURCE=""        # 公网 IP 来源说明，用于安装汇总
 INSTALL_ARGS=()
 
 log()  { printf '[%s] %s\n' "$(date '+%H:%M:%S')" "$*" >&2; }
 die()  { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 have() { command -v "$1" >/dev/null 2>&1; }
+
+# 安装完成汇总用红色显示；管道/重定向时不写 ANSI 码，避免污染日志。
+# SB_FORCE_COLOR=1 可在非 TTY 场景强制着色（便于截图/验证）。
+if [[ -t 1 || ${SB_FORCE_COLOR:-0} == 1 ]]; then
+  C_RED=$'\033[31m'
+  C_RESET=$'\033[0m'
+else
+  C_RED=""
+  C_RESET=""
+fi
+
+# 自动识别 VPS 公网 IP：优先外部查询服务（可穿过 VPS 常见的 NAT），
+# 再退回 UDP 路由法与 hostname -I；只接受合法且非私有的 IPv4。
+detect_vps_ip() {
+  python3 - <<'PY' 2>/dev/null || true
+import ipaddress
+import socket
+import subprocess
+import urllib.request
+
+ENDPOINTS = (
+    "https://api.ipify.org",
+    "https://ifconfig.me/ip",
+    "https://icanhazip.com",
+    "https://ipinfo.io/ip",
+)
+
+def valid(text):
+    text = (text or "").strip()
+    try:
+        addr = ipaddress.ip_address(text)
+    except ValueError:
+        return ""
+    if addr.version == 4 and addr.is_global and not addr.is_private:
+        return text
+    return ""
+
+for url in ENDPOINTS:
+    try:
+        with urllib.request.urlopen(url, timeout=3) as r:
+            ip = valid(r.read(64).decode("ascii", "ignore"))
+        if ip:
+            print(ip)
+            raise SystemExit(0)
+    except SystemExit:
+        raise
+    except Exception:
+        pass
+
+for target in ("8.8.8.8", "1.1.1.1"):
+    s = None
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.settimeout(1)
+        s.connect((target, 53))
+        ip = valid(s.getsockname()[0])
+        if ip:
+            print(ip)
+            raise SystemExit(0)
+    except SystemExit:
+        raise
+    except Exception:
+        pass
+    finally:
+        if s is not None:
+            try:
+                s.close()
+            except Exception:
+                pass
+
+try:
+    out = subprocess.check_output(["hostname", "-I"], text=True, timeout=2)
+    for token in out.split():
+        ip = valid(token)
+        if ip:
+            print(ip)
+            break
+except Exception:
+    pass
+PY
+}
 
 while (($#)); do
   case $1 in
@@ -47,13 +130,13 @@ while (($#)); do
       printf '用法：bash <(wget -qO- .../onekey.sh) [选项]\n'
       printf '  -v, --version          指定 sing-box 版本（默认 latest）\n'
       printf '  --reset-web-password   重置面板密码为 8 位随机（旧密码立即失效，新密码仅显示一次）\n'
-      printf '  --web-port PORT        指定面板端口（默认首次安装随机 20000-60000）\n'
+      printf '  --web-port PORT        指定面板端口（默认每次安装都随机 20000-60000，且避开上次端口）\n'
       printf '  --web-private          退回本机模式 127.0.0.1:PORT（默认公网任意 IP 可访问）\n'
       printf '  --web-allow CIDR       改用 IP 白名单模式，可多次（如 1.2.3.4/32）\n'
       printf '  --web-ip IP            写入证书 SAN 的公网 IP，可多次；缺省自动探测\n'
       printf '  --web-domain DOMAIN    写入证书 SAN 的域名，可多次\n'
-      printf '  默认：公网 HTTPS + 任意 IP 可访问（自签证书），端口随机；\n'
-      printf '  面板密码 8 位随机，仅安装时显示一次，不落盘、之后无法查看；忘记请用 --reset-web-password 重置。\n'
+      printf '  默认：公网 HTTPS + 任意 IP 可访问（自签证书），每次安装端口都重新随机；\n'
+      printf '  VPS 公网 IP 自动识别并写入安装提示与证书 SAN；面板密码 8 位随机，仅安装时显示一次，不落盘、之后无法查看。\n'
       printf '  查看地址/端口：sb web info（或管理菜单 30）。\n'
       printf '  安全提醒：面板对全网开放，密码是唯一防线，务必在云安全组限制端口来源。\n'
       exit 0 ;;
@@ -154,6 +237,23 @@ INS_SHA=$(sha256sum "$TMP/install.sh" | awk '{print $1}')
 [[ $INS_SHA == "$EXPECT_INSTALL_SHA256" ]] || die "install.sh 校验失败：$INS_SHA"
 log "源码校验通过（全量 13 个运行时文件）"
 
+# ---------- 1b. 自动识别 VPS 公网 IP ----------
+# 显式 --web-ip 优先；否则自动识别，供安装提示、证书 SAN 与 sb web info 共用。
+if ((${#PUBLIC_IP[@]} > 0)); then
+  DETECTED_IP=${PUBLIC_IP[0]}
+  IP_SOURCE="显式指定"
+  log "使用显式指定的公网 IP：$DETECTED_IP"
+else
+  DETECTED_IP=$(detect_vps_ip)
+  if [[ -n $DETECTED_IP ]]; then
+    IP_SOURCE="自动识别"
+    log "已自动识别 VPS 公网 IP：$DETECTED_IP"
+  else
+    IP_SOURCE="未识别，请用 --web-ip 指定"
+    log "未自动识别到公网 IP，安装提示将显示占位符（可用 --web-ip 指定）"
+  fi
+fi
+
 # ---------- 2. 安装核心与 CLI ----------
 log "2/6 安装 sing-box 核心与 CLI（install.sh，核心 SHA256 二次校验）"
 chmod 0755 "$TMP/install.sh" "$TMP/sb"
@@ -173,39 +273,64 @@ if [[ -e $OLD_PASS_FILE ]]; then
   rm -f "$OLD_PASS_FILE" && log "已清理旧版本遗留的明文密码文件 web.pass"
 fi
 
-# 已有配置时保留原端口（幂等），除非用户用 --web-port 显式指定。
-if [[ -f $WEB_CFG ]] && (( WEB_PORT == 0 )); then
-  OLD_PORT=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("port",8090))' "$WEB_CFG" 2>/dev/null || echo 8090)
-  [[ $OLD_PORT =~ ^[0-9]+$ ]] && WEB_PORT=$OLD_PORT
+# 读取上一次端口，仅用于"本次必须不同"的排除，不再复用。
+OLD_PORT=""
+if [[ -f $WEB_CFG ]]; then
+  OLD_PORT=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("port",""))' "$WEB_CFG" 2>/dev/null || true)
+  [[ $OLD_PORT =~ ^[0-9]+$ ]] || OLD_PORT=""
+fi
+if (( WEB_PORT == 0 )); then
+  log "本次安装强制分配全新随机端口（排除上次端口 ${OLD_PORT:-无}）"
+else
+  log "使用指定端口 $WEB_PORT；每次安装仍会重新生成 8 位面板密码"
+fi
+if (( RESET_PW )); then
+  log "--reset-web-password 已兼容：每次安装默认就是新密码（旧密码立即失效）"
 fi
 
-if [[ -f $WEB_CFG && $RESET_PW -eq 0 ]]; then
-  # 密码只以 PBKDF2 哈希存于 web.json，从不落明文；哈希无法反推，故重跑无密码可显示。
-  log "web.json 已存在，保留原密码与端口 $WEB_PORT（原密码不留存，忘记请加 --reset-web-password 重置）"
-else
-  # 生成 8 位随机密码、分配可用随机端口、写 web.json（仅哈希）。
-  # 密码经 stdout 传回 shell，仅在本次安装输出一次；不写任何文件、不进审计、不进 HTTP。
-  GEN_OUT=$(python3 - "$WEB_CFG" "$WEB_PORT" <<'PY'
-import sys, os, json, hashlib, secrets, string, socket
-path, want_port = sys.argv[1], int(sys.argv[2])
+# 每次安装都生成新的 8 位随机密码与端口，写 web.json（仅哈希）。
+# 密码经 stdout 传回 shell，仅在本次安装输出一次；不写任何文件、不进审计、不进 HTTP。
+GEN_OUT=$(python3 - "$WEB_CFG" "$WEB_PORT" "$OLD_PORT" "$DETECTED_IP" <<'PY'
+import sys, os, json, hashlib, secrets, string, socket, ipaddress
+path, want_port_s, old_port_s, public_ip = sys.argv[1:5]
+want_port = int(want_port_s)
+old_port = int(old_port_s) if old_port_s.isdigit() else 0
+public_ip = public_ip.strip()
+try:
+    addr = ipaddress.ip_address(public_ip)
+    public_ip = public_ip if (addr.version == 4 and addr.is_global) else ""
+except ValueError:
+    public_ip = ""
+
 pw = "".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(8))
-if want_port == 0:
+
+def port_free(cand):
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        s.bind(("0.0.0.0", cand))
+        return True
+    except OSError:
+        return False
+    finally:
+        s.close()
+
+if want_port:
+    if not port_free(want_port):
+        raise SystemExit("指定端口 %d 已被占用" % want_port)
+    port = want_port
+else:
     port = None
-    for _ in range(200):
+    for _ in range(500):
         cand = secrets.randbelow(40001) + 20000   # 20000-60000，避开常用端口与特权端口
-        try:
-            s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            s.bind(("0.0.0.0", cand))
-            s.close()
+        if cand == old_port:
+            continue
+        if port_free(cand):
             port = cand
             break
-        except OSError:
-            continue
     if port is None:
         raise SystemExit("无法分配随机端口")
-else:
-    port = want_port
+
 salt = secrets.token_hex(16)
 iters = 200000
 dk = hashlib.pbkdf2_hmac("sha256", pw.encode("utf-8"), bytes.fromhex(salt), iters)
@@ -218,6 +343,8 @@ cfg = {
     "audit_log": "/var/log/sb-web-audit.log",
     "password_hash": "pbkdf2$%d$%s$%s" % (iters, salt, dk.hex()),
 }
+if public_ip:
+    cfg["public_ip"] = public_ip
 d = os.path.dirname(path)
 os.makedirs(d, exist_ok=True)
 with open(path, "w", encoding="utf-8") as f:
@@ -229,12 +356,14 @@ print(port)
 print(pw)
 PY
 ) || die "面板密码/端口初始化失败"
-  WEB_PORT=$(printf '%s\n' "$GEN_OUT" | sed -n '1p')
-  WEB_PASS=$(printf '%s\n' "$GEN_OUT" | sed -n '2p')
-  [[ $WEB_PORT =~ ^[0-9]+$ ]] || die "随机端口分配失败"
-  [[ ${#WEB_PASS} -eq 8 ]] || die "面板密码生成失败（应为 8 位）"
-  log "Web 面板密码已生成（8 位随机，仅本次显示）；端口 $WEB_PORT"
+WEB_PORT=$(printf '%s\n' "$GEN_OUT" | sed -n '1p')
+WEB_PASS=$(printf '%s\n' "$GEN_OUT" | sed -n '2p')
+[[ $WEB_PORT =~ ^[0-9]+$ ]] || die "随机端口分配失败"
+[[ ${#WEB_PASS} -eq 8 ]] || die "面板密码生成失败（应为 8 位）"
+if [[ -n $OLD_PORT && $WEB_PORT == "$OLD_PORT" ]]; then
+  die "新端口与上次端口相同（$OLD_PORT），随机分配失败"
 fi
+log "Web 面板密码已生成（8 位随机，仅本次显示）；端口 $WEB_PORT（上次 ${OLD_PORT:-无}）"
 
 # ---------- 4. 安装并启动 systemd 服务 ----------
 log "4/6 安装并启动 systemd 服务（sing-box + sb-web）"
@@ -258,6 +387,9 @@ if (( WEB_PRIVATE == 0 )); then
     PUB_ARGS+=(--any)
   fi
   for i in "${PUBLIC_IP[@]}"; do PUB_ARGS+=(--ip "$i"); done
+  if ((${#PUBLIC_IP[@]} == 0)) && [[ -n $DETECTED_IP ]]; then
+    PUB_ARGS+=(--ip "$DETECTED_IP")
+  fi
   for d in "${PUBLIC_DOMAIN[@]}"; do PUB_ARGS+=(--domain "$d"); done
   python3 "$SBDIR/web/public.py" -c "$WEB_CFG" "${PUB_ARGS[@]}" \
     || die "公网模式配置失败（服务仍为安全的本机模式，未受影响）"
@@ -303,34 +435,40 @@ done
 [[ $OK -eq 1 ]] || die "Web 健康检查失败：$HEALTH_URL"
 log "健康检查通过"
 
-# ---------- 6. 汇总 ----------
-PUB_IP=$(python3 "$SBDIR/web/panelinfo.py" 2>/dev/null | sed -n 's/^  访问地址：//p' | head -1)
-printf '\n========== 安装完成 ==========\n'
-printf 'sing-box 版本：%s\n' "$CORE_VER"
-printf 'CLI：sb help（数字快捷键 1-30 可直接敲）\n'
-if (( WEB_PRIVATE == 0 )); then
-  if (( WEB_ALLOW_MODE )); then
-    printf 'Web 面板：公网 HTTPS（自签证书 + IP 白名单 %d 条）\n' "${#PUBLIC_ALLOW[@]}"
-    printf '  白名单：%s\n' "${PUBLIC_ALLOW[*]}"
+# ---------- 6. 汇总（红色显示） ----------
+DISPLAY_HOST=${DETECTED_IP:-你的VPS公网IP}
+{
+  printf '%s' "$C_RED"
+  printf '\n========== 安装完成 ==========\n'
+  printf 'sing-box 版本：%s\n' "$CORE_VER"
+  printf 'CLI：sb help（数字快捷键 1-30 可直接敲）\n'
+  if (( WEB_PRIVATE == 0 )); then
+    if (( WEB_ALLOW_MODE )); then
+      printf 'Web 面板：公网 HTTPS（自签证书 + IP 白名单 %d 条）\n' "${#PUBLIC_ALLOW[@]}"
+      printf '  白名单：%s\n' "${PUBLIC_ALLOW[*]}"
+    else
+      printf 'Web 面板：公网 HTTPS（自签证书 + 任意 IP 可访问）\n'
+    fi
+    printf '  面板端口：%s\n' "$WEB_PORT"
+    printf '  VPS 公网 IP：%s（%s）\n' "$DISPLAY_HOST" "$IP_SOURCE"
+    printf '  访问地址：https://%s:%s\n' "$DISPLAY_HOST" "$WEB_PORT"
+    printf '  浏览器会提示自签证书警告，属正常，继续访问即可\n'
+    printf '  【安全提醒】面板对全网开放，密码是唯一防线！\n'
+    printf '  请在云安全组/防火墙限制 %s/tcp 的来源 IP（强烈建议）\n' "$WEB_PORT"
   else
-    printf 'Web 面板：公网 HTTPS（自签证书 + 任意 IP 可访问）\n'
+    printf 'Web 面板：本机 HTTP\n'
+    printf '  面板端口：%s\n' "$WEB_PORT"
+    printf '  VPS 公网 IP：%s（%s）\n' "$DISPLAY_HOST" "$IP_SOURCE"
+    printf '  访问地址：http://127.0.0.1:%s\n' "$WEB_PORT"
+    printf '  SSH 隧道：ssh -L %d:127.0.0.1:%d root@%s\n' "$WEB_PORT" "$WEB_PORT" "$DISPLAY_HOST"
   fi
-  printf '  面板端口：%s\n' "$WEB_PORT"
-  printf '  访问地址：%s\n' "${PUB_IP:-https://你的VPS公网IP:$WEB_PORT}"
-  printf '  浏览器会提示自签证书警告，属正常，继续访问即可\n'
-  printf '  【安全提醒】面板对全网开放，密码是唯一防线！\n'
-  printf '  请在云安全组/防火墙限制 %s/tcp 的来源 IP（强烈建议）\n' "$WEB_PORT"
-else
-  printf 'Web 面板：本机 HTTP\n'
-  printf '  面板端口：%s\n' "$WEB_PORT"
-  printf '  访问地址：http://127.0.0.1:%s\n' "$WEB_PORT"
-  printf '  SSH 隧道：ssh -L %d:127.0.0.1:%d root@你的VPS\n' "$WEB_PORT" "$WEB_PORT"
-fi
-if [[ -n $WEB_PASS ]]; then
-  printf '  面板密码：%s\n' "$WEB_PASS"
-  printf '  【重要】密码只显示这一次，不落盘、之后无法查看，请立即保存！\n'
-else
-  printf '  面板密码：沿用原密码（不留存；忘记请加 --reset-web-password 重置）\n'
-fi
-printf '查看面板地址/端口：sb web info  或管理菜单输入 30\n'
-printf '================================\n'
+  if [[ -n $WEB_PASS ]]; then
+    printf '  面板密码：%s\n' "$WEB_PASS"
+    printf '  【重要】密码只显示这一次，不落盘、之后无法查看，请立即保存！\n'
+  else
+    printf '  面板密码：沿用原密码（不留存；忘记请加 --reset-web-password 重置）\n'
+  fi
+  printf '查看面板地址/端口：sb web info  或管理菜单输入 30\n'
+  printf '================================\n'
+  printf '%s' "$C_RESET"
+}
