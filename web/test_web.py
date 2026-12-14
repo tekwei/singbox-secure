@@ -369,12 +369,22 @@ html = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "index.html
 check("选中文本为白底深字", "::selection{background:#ffffff;color:#05090f}" in html)
 check("SNI/域名常用候选已定义", "HOST_PRESETS=[" in html and "www.microsoft.com" in html
       and "www.cloudflare.com" in html and "www.baidu.com" in html)
-check("新增表单 SNI/域名带右侧下拉箭头", "k==='sni'||k==='host'" in html
-      and "hostCombo('<input id=\"f-'" in html)
-check("编辑表单域名带右侧下拉箭头", "key==='host'?hostCombo(inp):inp" in html)
+check("全字段预设表已定义", "const FIELD_PRESETS={" in html
+      and "port:['auto'" in html and "uuid:['auto']" in html and "pass:['auto']" in html
+      and "path:['/ws'" in html and "method:['2022-blake3-aes-128-gcm'" in html)
+check("预设查找函数已定义", "function presetsFor(k){return FIELD_PRESETS[k]||['auto'];}" in html)
+check("新增表单全字段套用下拉箭头", "hostCombo('<input id=\"f-'+k+'\" value=\"'+esc(v)+'\">',presetsFor(k))" in html
+      and "k==='method'" not in html)
+check("编辑表单普通字段套用下拉箭头", "hostCombo(inp,presetsFor(key))" in html)
+check("编辑表单密钥字段套用下拉箭头且不回显明文",
+      "hostCombo(inp,['auto'])" in html and "data-old=\"\" value=\"\"" in html
+      and "autocomplete=\"new-password\"" in html)
+check("加密方式编辑改为下拉箭头", "hostCombo(inp,opts)" in html
+      and "'<select id=\"e-'" not in html)
 check("下拉箭头控件与事件委托已定义", "function hostCombo(" in html
       and "function bindHostCombo(" in html and "bindHostCombo();renderTabs()" in html
       and "host-combo-arrow" in html and "host-combo-menu" in html)
+check("空预设字段不渲染箭头", "if(!list.length)return inputHtml;" in html)
 check("旧 datalist 实现已移除", "list=\"host-presets\"" not in html
       and "datalist" not in html and "ensureHostPresets" not in html)
 

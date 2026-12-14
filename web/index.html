@@ -696,19 +696,34 @@ $('tb').addEventListener('click',e=>{
 
 /* ---------- 协议表单 ---------- */
 const PROTOS=['reality','hy2','ss','tuic','trojan','vmess'];
-// SNI / 域名常用候选：输入框右侧带下拉箭头，点选预设或自行输入任意域名/IP。
+// SNI / 域名常用候选。
 const HOST_PRESETS=[
   'www.microsoft.com','www.cloudflare.com','www.apple.com','www.google.com',
   'www.bing.com','www.amazon.com','www.youtube.com','www.github.com',
   'www.speedtest.net','www.icloud.com','www.wikipedia.org','www.reddit.com',
   'www.baidu.com','www.qq.com','www.aliyun.com','www.taobao.com','www.jd.com'
 ];
+// 全字段下拉预设：点选即回填，仍可手动输入任意值（含 auto）。
+// port 常用值为快捷选项，实际占用由后端 check_port_available 校验；method 两项为 SS2022 协议硬约束。
+const FIELD_PRESETS={
+  port:['auto','443','8443','2053','10000'],
+  uuid:['auto'],
+  pass:['auto'],
+  sni:HOST_PRESETS,
+  host:HOST_PRESETS,
+  path:['/ws','/wss','/','/vmess'],
+  method:['2022-blake3-aes-128-gcm','2022-blake3-aes-256-gcm'],
+  name:[]
+};
+function presetsFor(k){return FIELD_PRESETS[k]||['auto'];}
 // 生成「输入框 + 右侧下拉箭头」组合；inputHtml 为原样 input 标签，取值逻辑不变。
-function hostCombo(inputHtml){
-  const opts=HOST_PRESETS.map(v=>
+function hostCombo(inputHtml,presets){
+  const list=presets||HOST_PRESETS;
+  if(!list.length)return inputHtml;
+  const opts=list.map(v=>
     '<div class="host-combo-opt" data-v="'+esc(v)+'">'+esc(v)+'</div>').join('');
   return '<div class="host-combo">'+inputHtml+
-    '<button type="button" class="host-combo-arrow" aria-label="展开预设域名"></button>'+
+    '<button type="button" class="host-combo-arrow" aria-label="展开预设值"></button>'+
     '<div class="host-combo-menu hide">'+opts+'</div></div>';
 }
 function closeHostCombos(){
@@ -778,11 +793,7 @@ function pickProto(p){S.proto=p;renderTabs();renderFields();toggleCustom();}
 function renderFields(){
   $('fields').innerHTML=FIELDS[S.proto].map(([k,l,v])=>
     '<div><label class="lbl" for="f-'+k+'">'+esc(l)+'</label>'+
-    (k==='method'
-      ? '<select id="f-'+k+'"><option>2022-blake3-aes-128-gcm</option><option>2022-blake3-aes-256-gcm</option></select>'
-      : (k==='sni'||k==='host'
-          ? hostCombo('<input id="f-'+k+'" value="'+esc(v)+'">')
-          : '<input id="f-'+k+'" value="'+esc(v)+'">'))+'</div>'
+    hostCombo('<input id="f-'+k+'" value="'+esc(v)+'">',presetsFor(k))+'</div>'
   ).join('');
 }
 function collectArgs(){
@@ -853,21 +864,23 @@ async function copyUrl(name){
 /* ---------- 编辑 ---------- */
 function fieldHtml(key,label,val,type,secret){
   // 修复：密码/密钥绝不回显到 DOM（type=password 仍可在源码中看到明文）
+  // 安全约束：密钥字段的预设只含 'auto'，绝不放入任何真实密钥值。
   if(secret){
+    const inp='<input id="e-'+key+'" type="password" data-edit="'+key+'" data-old="" value="" '+
+      'placeholder="留空不修改 · auto 自动生成" autocomplete="new-password">';
     return '<div><label class="lbl" for="e-'+key+'">'+esc(label)+'</label>'+
-      '<input id="e-'+key+'" type="password" data-edit="'+key+'" data-old="" value="" '+
-      'placeholder="留空不修改 · auto 自动生成" autocomplete="new-password"></div>';
+      hostCombo(inp,['auto'])+'</div>';
   }
   const v=val==null?'':String(val);
   const inp='<input id="e-'+key+'" type="'+(type||'text')+'" data-edit="'+key+'" data-old="'+esc(v)+'" value="'+esc(v)+'">';
   return '<div><label class="lbl" for="e-'+key+'">'+esc(label)+'</label>'+
-    (key==='host'?hostCombo(inp):inp)+'</div>';
+    hostCombo(inp,presetsFor(key))+'</div>';
 }
 function selectHtml(key,label,val,opts){
   const v=val==null?'':String(val);
+  const inp='<input id="e-'+key+'" type="text" data-edit="'+key+'" data-old="'+esc(v)+'" value="'+esc(v)+'">';
   return '<div><label class="lbl" for="e-'+key+'">'+esc(label)+'</label>'+
-    '<select id="e-'+key+'" data-edit="'+key+'" data-old="'+esc(v)+'">'+
-    opts.map(o=>'<option'+(o===v?' selected':'')+'>'+esc(o)+'</option>').join('')+'</select></div>';
+    hostCombo(inp,opts)+'</div>';
 }
 async function editConfig(name){
   try{

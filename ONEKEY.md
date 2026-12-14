@@ -223,4 +223,3 @@ curl -sk https://127.0.0.1:<PORT>/api/health   # 公网模式用 -k 跳过自签
 
 - 快速安装与命令速查：[README.md](README.md)
 - 详细安装步骤、在线/离线方式、systemd 托管：[INSTALL.md](INSTALL.md)
-- 与其他方案的对比：[COMPARISON.md](COMPARISON.md)
