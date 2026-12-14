@@ -184,7 +184,14 @@ def parse_cidrs(values):
 
 
 def ip_allowed(ip):
-    """来源 IP 白名单判定。空列表=拒绝所有非本机来源（fail-closed）。"""
+    """来源 IP 判定。
+
+    OPEN_ACCESS=true 时放行任意来源（用户显式要求"任何 IP 可访问"，
+    仍强制 HTTPS + 密码 + 失败锁定 + 命令白名单，传输与身份防线不变）。
+    否则按白名单判定；空列表=拒绝所有非本机来源（fail-closed）。
+    """
+    if CFG.get("open_access", False):
+        return True
     if not ALLOW_NETS:
         return False
     try:
@@ -591,14 +598,19 @@ class Handler(BaseHTTPRequestHandler):
                 # 公网模式：把硬编码的本机文案换成真实运行模式，避免误导。
                 # 本机模式保持原样，零回归。
                 host = self.headers.get("Host", "")
-                label = ("%s · HTTPS / IP 白名单" % host) if host else "公网 HTTPS · IP 白名单"
+                if CFG.get("open_access", False):
+                    label = ("%s · HTTPS / 任意来源" % host) if host else "公网 HTTPS · 任意来源"
+                    badge = b"PUBLIC HTTPS \xc2\xb7 ANY SOURCE"
+                    footer = b"SB-WEB / PUBLIC CONTROL PLANE \xc2\xb7 HTTPS + ANY SOURCE"
+                else:
+                    label = ("%s · HTTPS / IP 白名单" % host) if host else "公网 HTTPS · IP 白名单"
+                    badge = b"PUBLIC HTTPS \xc2\xb7 IP ALLOWLIST"
+                    footer = ("SB-WEB / PUBLIC CONTROL PLANE \xc2\xb7 HTTPS + IP ALLOWLIST (%d)" % len(ALLOW_NETS)).encode("utf-8")
                 body = body.replace(
                     b"127.0.0.1:8090 \xc2\xb7 SSH TUNNEL REQUIRED",
                     label.encode("utf-8"))
-                body = body.replace(b"LOCAL ONLY \xc2\xb7 127.0.0.1",
-                                    b"PUBLIC HTTPS \xc2\xb7 IP ALLOWLIST")
-                body = body.replace("SB-WEB / LOCAL CONTROL PLANE · 仅绑定 127.0.0.1".encode("utf-8"),
-                                    ("SB-WEB / PUBLIC CONTROL PLANE · HTTPS + IP ALLOWLIST (%d)" % len(ALLOW_NETS)).encode("utf-8"))
+                body = body.replace(b"LOCAL ONLY \xc2\xb7 127.0.0.1", badge)
+                body = body.replace("SB-WEB / LOCAL CONTROL PLANE · 仅绑定 127.0.0.1".encode("utf-8"), footer)
         except OSError:
             body = b"<h1>index.html missing</h1>"
         self.send_response(200)
@@ -636,8 +648,10 @@ def public_config_problems(cfg, allow_nets):
         problems.append("缺少有效 TLS 证书 tls_cert=%r" % cert)
     if not key or not os.path.isfile(key):
         problems.append("缺少有效 TLS 私钥 tls_key=%r" % key)
-    if not allow_nets:
-        problems.append("公网模式必须配置非空 allow_cidrs（IP 白名单）")
+    # 来源约束二选一：白名单非空，或显式 open_access=true（任意 IP 可访问）。
+    # 无论哪种，TLS 证书/私钥都是硬性要求——公网绝不降级为明文 HTTP。
+    if not allow_nets and not cfg.get("open_access", False):
+        problems.append("公网模式必须配置非空 allow_cidrs（IP 白名单），或显式开启 open_access=true（开放任意来源）")
     return problems
 
 
@@ -676,8 +690,12 @@ def main():
     if TLS_ENABLED:
         srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
         scheme = "https"
-        print("安全提示：公网模式已启用，来源白名单 %d 条，仅 HTTPS 可访问" % len(ALLOW_NETS),
-              file=sys.stderr)
+        if CFG.get("open_access", False):
+            print("安全警告：面板对任意来源开放（仅 HTTPS + 密码保护）。请务必在云安全组限制 8090 等面板端口的可达 IP。",
+                  file=sys.stderr)
+        else:
+            print("安全提示：公网模式已启用，来源白名单 %d 条，仅 HTTPS 可访问" % len(ALLOW_NETS),
+                  file=sys.stderr)
     else:
         scheme = "http"
     print("sb-web %s 已启动: %s://%s:%d" % (VERSION, scheme, host, port))

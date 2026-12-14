@@ -43,18 +43,22 @@ bash <(curl -fsSL https://github.com/tekwei/singbox-secure/raw/main/onekey.sh)
 ## 3. 参数
 
 ```text
-onekey.sh [-v VERSION] [--reset-web-password] [-h|--help]
+onekey.sh [-v VERSION] [--reset-web-password] [--web-port PORT] [--web-private]
+          [--web-allow CIDR] [--web-ip IP] [--web-domain DOMAIN] [-h|--help]
 ```
 
 | 参数 | 作用 |
 |---|---|
 | `-v, --version VERSION` | 指定 sing-box 核心版本，透传给 `install.sh`。**必须带 `v` 前缀**，例如 `-v v1.14.9`；省略则自动安装 latest |
-| `--reset-web-password` | 即使 `web.json` 已存在，也重新生成面板密码（旧密码立即失效） |
-| `--web-public` | 开启公网 HTTPS 模式（自签证书 + IP 白名单）。**必须至少配一条 `--web-allow`** |
-| `--web-allow CIDR` | 公网来源 IP 白名单，可多次；如 `--web-allow 1.2.3.4/32`。强烈建议只填你自己的 IP |
+| `--reset-web-password` | 重新生成面板密码并写入 `/etc/sing-box/web.pass`（旧密码立即失效） |
+| `--web-port PORT` | 指定面板端口（1024–65535）。默认首次安装随机分配 20000–60000；重跑保留原端口 |
+| `--web-private` | 退回本机模式 `127.0.0.1:PORT`（默认公网任意 IP 可访问） |
+| `--web-allow CIDR` | 改用 IP 白名单模式，可多次；如 `--web-allow 1.2.3.4/32`。与默认"任意来源"二选一 |
 | `--web-ip IP` | 写入证书 SAN 的公网 IP，可多次；缺省自动探测 |
 | `--web-domain DOMAIN` | 写入证书 SAN 的域名，可多次 |
 | `-h, --help` | 打印帮助并退出，不执行安装 |
+
+**默认行为：公网 HTTPS + 任意 IP 可访问 + 随机端口。** 装完用 `sb web info`（菜单 30）看地址/端口/密码。
 
 示例：
 
@@ -65,9 +69,14 @@ bash <(curl -fsSL https://github.com/tekwei/singbox-secure/raw/main/onekey.sh) -
 # 重置面板密码（忘记密码时）
 bash <(curl -fsSL https://github.com/tekwei/singbox-secure/raw/main/onekey.sh) --reset-web-password
 
-# 公网 HTTPS 访问（把 1.2.3.4 换成你自己的公网 IP）
-bash <(curl -fsSL https://github.com/tekwei/singbox-secure/raw/main/onekey.sh) \
-  --web-public --web-allow 1.2.3.4/32 --web-ip 1.2.3.4
+# 指定面板端口
+bash <(curl -fsSL https://github.com/tekwei/singbox-secure/raw/main/onekey.sh) --web-port 50000
+
+# 只允许自己的 IP 访问（白名单模式）
+bash <(curl -fsSL https://github.com/tekwei/singbox-secure/raw/main/onekey.sh) --web-allow 1.2.3.4/32 --web-ip 1.2.3.4
+
+# 只监听本机（再用 SSH 隧道访问）
+bash <(curl -fsSL https://github.com/tekwei/singbox-secure/raw/main/onekey.sh) --web-private
 
 # 只看帮助
 bash <(curl -fsSL https://github.com/tekwei/singbox-secure/raw/main/onekey.sh) --help
@@ -81,72 +90,87 @@ bash <(curl -fsSL https://github.com/tekwei/singbox-secure/raw/main/onekey.sh) -
 
 脚本按 `1/6` 到 `5/6` 打印进度，最后输出汇总。
 
-1. **下载并校验源码**：从固定提交 `8ed046d` 取源码包，校验 `sb` 与 `install.sh` 的 SHA256。任一不符立即中止，防止下载被篡改。
-2. **安装核心与 CLI**：调用 `install.sh`，从 GitHub Releases 下载 sing-box 并用 `asset.digest` 做第二次 SHA256 校验；安装 `/usr/local/bin/sb`、`/etc/sing-box/` 目录树及数字快捷键入口 `1`–`29`。
-3. **初始化 Web 面板密码**：生成 20 位纯字母数字随机密码，用 PBKDF2（20 万次迭代）写入 `/etc/sing-box/web.json`（权限 600）。
+1. **下载并校验源码**：从固定提交取源码包，校验 `sb` 与 `install.sh` 的 SHA256。任一不符立即中止，防止下载被篡改。依赖安装（apt）与源码下载并行执行，缩短全新 VPS 的安装时间。
+2. **安装核心与 CLI**：调用 `install.sh`，从 GitHub Releases 下载 sing-box（断点续传）并用 `asset.digest` 做第二次 SHA256 校验；安装 `/usr/local/bin/sb`、`/etc/sing-box/` 目录树及数字快捷键入口 `1`–`30`。
+3. **初始化 Web 面板密码与端口**：生成 20 位纯字母数字随机密码，PBKDF2（20 万次迭代）写入 `/etc/sing-box/web.json`（600），明文写入 `/etc/sing-box/web.pass`（600，供 `sb web info` 查看）；首次安装随机分配面板端口（20000–60000，避开占用），重跑保留原端口。
 4. **安装并启动服务**：部署 `sb-web.service`，`daemon-reload`，设置 `sing-box`、`sb-web` 开机自启并重启。
-4b. **公网模式（可选）**：仅在传 `--web-public` 时执行。用 openssl 签发含公网 IP 的自签证书（SAN 含 `--ip`/`--domain`），写入 `allow_cidrs` 白名单，切换绑定为 `0.0.0.0` 并重启 `sb-web`；若启动失败自动回滚到安全的本机模式。
+4b. **公网模式（默认开启）**：用 openssl 签发自签证书（SAN 含 `--ip`/`--domain`）。默认 `open_access=true`（任意 IP 可访问）；传 `--web-allow` 则改为 `allow_cidrs` 白名单；传 `--web-private` 则跳过本步收回本机。切换绑定为 `0.0.0.0` 并重启 `sb-web`；若启动失败自动回滚到本机模式。
 5. **终检**：核对 `sing-box version`、`sing-box check`、两个服务是否 `active`、以及健康检查是否返回正常（本机模式走 `http://127.0.0.1`，公网模式走 `https://127.0.0.1` 并仅在本机自检时跳过证书校验）。任一项失败脚本即报错退出。
-6. **汇总输出**：打印版本、面板地址、密码与访问方式（本机模式给 SSH 隧道命令，公网模式给 https 地址与白名单）。
+6. **汇总输出**：打印版本、**面板端口、访问地址、密码**，以及云安全组限制来源的提醒。
 
 ---
 
 ## 5. 安装完成后的输出
 
+默认公网开放模式的输出：
+
 ```text
 ========== 安装完成 ==========
 sing-box 版本：sing-box version 1.14.9
-CLI：sb help（数字快捷键 1-29 可直接敲）
-Web 面板：http://127.0.0.1:8090
-面板密码：xxxxxxxxxxxxxxxxxxxx   <<< 仅显示一次，请立即保存
-SSH 隧道：ssh -L 8090:127.0.0.1:8090 root@你的VPS
+CLI：sb help（数字快捷键 1-30 可直接敲）
+Web 面板：公网 HTTPS（自签证书 + 任意 IP 可访问）
+  面板端口：43821
+  访问地址：https://你的VPS公网IP:43821
+  浏览器会提示自签证书警告，属正常，继续访问即可
+  【安全提醒】面板对全网开放，密码是唯一防线！
+  请在云安全组/防火墙限制 43821/tcp 的来源 IP（强烈建议）
+  面板密码：xxxxxxxxxxxxxxxxxxxx
+查看面板信息（地址/端口/密码）：sb web info  或管理菜单输入 30
 ================================
 ```
 
-**密码只在本次显示一次**，请立即保存。如果忘记密码，可用 `--reset-web-password` 重新生成（见第 3 节）。
+端口是随机的（20000–60000），每次首次安装都不同。**密码同时写入 `/etc/sing-box/web.pass`**，忘记时用 `sb web info`（菜单 30）随时查看；也可用 `--reset-web-password` 重新生成。
 
 ---
 
 ## 6. 登录 Web 面板
 
-面板只监听本机 `127.0.0.1:8090`，不从公网暴露。在本地电脑建立 SSH 隧道后访问：
-
-```bash
-ssh -L 8090:127.0.0.1:8090 root@你的VPS
-```
-
-保持隧道窗口打开，浏览器访问 <http://127.0.0.1:8090>，输入第 5 节的密码登录。
-
-### 6.1 公网直接访问（可选，--web-public）
-
-若安装时传了 `--web-public`，面板改为 `0.0.0.0` 监听 + 自签 HTTPS + IP 白名单，无需 SSH 隧道：
+默认安装后即可从任意 IP 访问。用第 5 节输出的地址（或 `sudo sb web info` 重新查看）：
 
 ```text
-Web 面板：公网 HTTPS（自签证书 + IP 白名单 1 条）
-  证书：/etc/sing-box/certs/web.crt
-  白名单：1.2.3.4/32
-  访问：https://你的VPS公网IP:8090
-  提醒：务必在云安全组/防火墙仅放行你自己的 IP 访问 8090 端口
+=== Web 面板信息 ===
+  访问模式：任意 IP（公网开放）
+  监听地址：0.0.0.0:43821
+  访问地址：https://你的VPS公网IP:43821
+  面板密码：xxxxxxxxxxxxxxxxxxxx
 ```
 
-浏览器会提示自签证书警告，属正常现象，核对证书信息后继续。安装后管理白名单：
+浏览器打开该 https 地址，自签证书警告属正常，继续访问并输入密码登录。
+
+### 6.1 收紧来源（白名单模式）
+
+传 `--web-allow` 安装，或已装好后切换：
 
 ```bash
+sudo sb web public enable --allow 1.2.3.4/32 --ip 1.2.3.4
+sudo systemctl restart sb-web
 sudo sb web allow add 5.6.7.8/32      # 增加来源 IP
 sudo sb web allow list                # 查看当前白名单
 sudo sb web allow remove 5.6.7.8/32   # 移除来源
-sudo sb web public disable            # 关闭公网，收回 127.0.0.1
-sudo systemctl restart sb-web         # 每次变更后重启生效
 ```
 
-**安全边界：** 面板可执行 `add/del/change` 写操作，等价于代理服务完整控制权。公网模式的安全依赖 IP 白名单（只放行你的 IP）与 HTTPS（防口令窃听）两点。若你的宽带 IP 会变动，需同步更新白名单，否则会被自己锁在外面。安全要求高的场景建议改用 Cloudflare Tunnel（源站零端口暴露）。
+### 6.2 退回本机模式（--web-private）
+
+```bash
+bash <(wget -qO- https://github.com/tekwei/singbox-secure/raw/main/onekey.sh) --web-private
+# 或直接收回本机（不改端口）
+sudo sb web public disable && sudo systemctl restart sb-web
+# 在本地建隧道访问（端口用 sb web info 查）
+ssh -L <面板端口>:127.0.0.1:<面板端口> root@你的VPS
+```
+
+管理公网开关：`sudo sb web public enable --any`（开放任意来源）/ `sudo sb web public enable --allow CIDR`（白名单）/ `sudo sb web public disable`（收回本机），每次变更需 `sudo systemctl restart sb-web`。
+
+**安全边界（务必阅读）：** 面板可执行 `add/del/change` 写操作，等价于代理服务完整控制权。默认公网开放模式下，**密码是唯一防线**：①务必在云安全组/防火墙只放行你自己的 IP 访问面板端口；②面板传输强制 HTTPS（缺证书时服务拒绝启动，绝不降级明文）；③`/etc/sing-box/web.pass` 以 0600 保存明文密码，仅 root 可读。若改为白名单模式，宽带 IP 变动时需同步更新白名单。安全要求高的场景建议改用 Cloudflare Tunnel（源站零端口暴露）。
 
 ---
 
 ## 7. 幂等性与密码管理
 
-- **重复执行默认安全**：再次运行 `onekey.sh` 时，若 `web.json` 已存在，脚本会**保留原密码**（输出「沿用 web.json 中已设置的密码」），不会把你锁在外面。
-- **需要重置密码**：加 `--reset-web-password`，会生成新密码覆盖旧密码，旧密码立即失效。新密码同样只显示一次。
+- **重复执行保留密码与端口**：再次运行 `onekey.sh` 时，若 `web.json` 已存在，脚本会**保留原密码与端口**，不会把你锁在外面，也不会更换端口。
+- **查看密码**：`sudo sb web info`（或菜单 30）随时查看地址、端口与密码（读 `/etc/sing-box/web.pass`）。
+- **需要重置密码**：加 `--reset-web-password`，生成新密码覆盖 web.pass 与哈希，旧密码立即失效。
+- **改端口**：加 `--web-port 新端口` 重跑安装（保留密码）；或 `sb web public enable --port 新端口` 后重启（需确认该端口未被占用）。
 - **核心版本**：重复执行等同重新安装核心（保留已有配置与备份目录），可以用 `-v` 升级或降级核心；不指定则跟随 latest。
 
 ---
@@ -159,16 +183,18 @@ sudo systemctl restart sb-web         # 每次变更后重启生效
 | `ERROR: 无法获取版本 1.14.9 信息` | 版本号漏写 `v`，改用 `-v v1.14.9` |
 | `ERROR: sb 校验失败` / `install.sh 校验失败` | 下载被篡改或网络异常，重跑；持续失败检查网络与代理 |
 | `ERROR: sing-box 配置检查未通过` | 配置损坏，用 `sb rollback` 回滚到上一个快照后排查 |
-| `ERROR: sb-web 服务未运行` | 查看 `journalctl -u sb-web -n 50 --no-pager`，常见为 8090 端口被占用 |
-| `ERROR: Web 健康检查失败` | 确认 `sb-web` 为 active、8090 未被占用，再重跑 |
-| 忘记面板密码 | 运行带 `--reset-web-password` 的一行命令 |
+| `ERROR: sb-web 服务未运行` | 查看 `journalctl -u sb-web -n 50 --no-pager`，常见为面板端口被占用；端口用 `sb web info` 查 |
+| `ERROR: Web 健康检查失败` | 确认 `sb-web` 为 active、面板端口未被占用，再重跑 |
+| 忘记面板地址/端口/密码 | `sudo sb web info`（菜单 30）查看；密码丢失且未存明文时用 `--reset-web-password` |
+| 浏览器打不开面板 | ①确认云安全组已放行面板端口；②`sb web info` 看实际端口；③确认是 `https://` 而非 `http://` |
 
-服务与日志排查命令：
+服务与日志排查命令（端口用 `sb web info` 查看，下面 `<PORT>` 替换为实际值）：
 
 ```bash
 systemctl status sing-box sb-web --no-pager
 journalctl -u sing-box -u sb-web -n 100 --no-pager
-curl -s http://127.0.0.1:8090/api/health
+sudo sb web info
+curl -sk https://127.0.0.1:<PORT>/api/health   # 公网模式用 -k 跳过自签校验
 ```
 
 ---

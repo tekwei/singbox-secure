@@ -158,8 +158,8 @@ mkdir -p "$SBDIR/lib" "$SBDIR/web"
 [[ -f $SELFDIR/sb ]] || die "缺少 $SELFDIR/sb（源码目录不完整）"
 install -m 0755 "$SELFDIR/sb" "$SBDIR/sb"
 install -m 0755 "$SELFDIR/sb" /usr/local/bin/sb
-# 数字直调快捷入口：1..29 均指向 sb，直接敲数字即可调用（无需输入 sb）。
-for n in $(seq 1 29); do
+# 数字直调快捷入口：1..30 均指向 sb，直接敲数字即可调用（无需输入 sb）。
+for n in $(seq 1 30); do
   ln -sfn sb "/usr/local/bin/$n"
 done
 for f in "$SELFDIR"/lib/*.sh; do

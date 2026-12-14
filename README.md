@@ -9,8 +9,8 @@
 - 删除需确认；每次操作自动留快照，可随时 `rollback`。
 - 服务以独立无登录用户 `singbox` 运行，systemd 加固，仅授予 `cap_net_bind_service`。
 - 核心下载用 GitHub Releases 的 `asset.digest` 做 SHA256 校验，不匹配就拒绝安装。
-- Web 面板只监听 `127.0.0.1`，密码 PBKDF2 存储，危险操作需二次确认令牌。
-- 支持数字快捷键 `1`–`29`，直接敲数字即可调用命令。
+- Web 面板默认公网 HTTPS 访问、端口随机分配，密码 PBKDF2 存储，危险操作需二次确认令牌。
+- 支持数字快捷键 `1`–`30`，直接敲数字即可调用命令（`30` 查看面板地址/端口/密码）。
 
 ## 安装
 
@@ -26,7 +26,7 @@ bash <(wget -qO- https://github.com/tekwei/singbox-secure/raw/main/onekey.sh)
 bash <(curl -fsSL https://github.com/tekwei/singbox-secure/raw/main/onekey.sh)
 ```
 
-它会依次完成：下载并校验源码 → 安装 sing-box 核心与 CLI（核心 SHA256 二次校验）→ 生成 Web 面板 20 位随机密码 → 安装并启动 `sing-box`、`sb-web` 两个服务 → 版本/配置/服务/HTTP 全项健康检查。结束时显示面板地址与**仅此一次**的密码，请立即保存。重复执行会保留原密码；如需重置加 `--reset-web-password`，指定核心版本加 `-v v1.14.9`。
+它会依次完成：下载并校验源码 → 安装 sing-box 核心与 CLI（核心 SHA256 二次校验）→ 生成 Web 面板 20 位随机密码并**随机分配面板端口**（20000–60000）→ 开启公网 HTTPS（自签证书，任意 IP 可访问）→ 安装并启动 `sing-box`、`sb-web` 两个服务 → 版本/配置/服务/HTTP 全项健康检查。结束时显示**面板端口、访问地址与密码**，并提示在云安全组限制端口来源。重复执行保留原密码与端口；如需重置加 `--reset-web-password`，指定版本加 `-v v1.14.9`，只装本机模式加 `--web-private`，改用 IP 白名单加 `--web-allow CIDR`。
 
 如果只想装核心和 CLI（不启用 Web 面板），用轻量的 bootstrap：
 
@@ -78,53 +78,55 @@ sudo sb rollback
 
 ## Web 面板
 
-面板只监听本机，建议通过 SSH 隧道访问，不要暴露到公网。
+全量一键安装后，面板默认以**公网 HTTPS + 任意 IP 可访问**运行，端口随机分配。查看地址、端口与密码：
 
 ```bash
-sudo sb web setup       # 交互式设置密码，至少 12 位
-sudo sb web start       # 前台运行，监听 127.0.0.1:8090
+sudo sb web info        # 或管理菜单输入 30
 ```
 
-在本地电脑上执行隧道：
+输出示例：
+
+```
+=== Web 面板信息 ===
+  访问模式：任意 IP（公网开放）
+  监听地址：0.0.0.0:43821
+  访问地址：https://你的VPS公网IP:43821
+  面板密码：xxxxxxxxxxxxxxxxxxxx
+```
+
+浏览器访问该地址，自签证书会有安全警告，属正常现象，继续访问即可。面板可查看节点列表、链接和二维码，也能调用与 CLI 相同的变更逻辑。
+
+### 查看 / 重置端口与密码
 
 ```bash
-ssh -L 8090:127.0.0.1:8090 user@你的VPS
+sudo sb web info                          # 查看面板地址、端口、密码（仅 root）
+bash <(wget -qO- https://github.com/tekwei/singbox-secure/raw/main/onekey.sh) --web-port 50000
+                                          # 指定面板端口（重跑安装，保留密码）
+bash <(wget -qO- https://github.com/tekwei/singbox-secure/raw/main/onekey.sh) --reset-web-password
+                                          # 重置密码（新密码写入 /etc/sing-box/web.pass）
 ```
 
-然后打开 <http://127.0.0.1:8090>。面板可查看节点列表、链接和二维码，也能调用与 CLI 相同的变更逻辑。
+### 收紧来源 / 退回本机
 
-### 公网直接访问（无 SSH 隧道）
-
-默认面板只绑定 `127.0.0.1`，这是最安全的模式。若必须从公网直接访问，用公网模式：**自签 HTTPS + 来源 IP 白名单，二者缺一不可，缺任一项服务拒绝启动**。
-
-一键安装时开启（把 `1.2.3.4` 换成你自己的公网 IP）：
+默认对任意 IP 开放。若只允许自己的 IP 访问，改用白名单模式：
 
 ```bash
-bash <(wget -qO- https://github.com/tekwei/singbox-secure/raw/main/onekey.sh) \
-  --web-public --web-allow 1.2.3.4/32 --web-ip 1.2.3.4
+bash <(wget -qO- https://github.com/tekwei/singbox-secure/raw/main/onekey.sh) --web-allow 1.2.3.4/32 --web-ip 1.2.3.4
+sudo sb web allow add 5.6.7.8/32          # 增加来源
+sudo sb web allow list                    # 查看白名单
+sudo sb web allow remove 5.6.7.8/32       # 移除来源
 ```
 
-已安装后再开启：
+或完全退回仅本机监听（再配合 SSH 隧道）：
 
 ```bash
-sudo sb web public enable --allow 1.2.3.4/32 --ip 1.2.3.4
-sudo systemctl restart sb-web
-# 放行云安全组/VPS 防火墙的 8090/tcp，仅对你自己的 IP 开放
+bash <(wget -qO- https://github.com/tekwei/singbox-secure/raw/main/onekey.sh) --web-private
+ssh -L <面板端口>:127.0.0.1:<面板端口> user@你的VPS
 ```
 
-管理白名单 / 关闭公网：
+管理公网开关：`sudo sb web public enable --any`（开放） / `sudo sb web public enable --allow CIDR`（白名单） / `sudo sb web public disable`（收回本机），改完需 `sudo systemctl restart sb-web`。
 
-```bash
-sudo sb web allow add 5.6.7.8/32      # 增加来源
-sudo sb web allow list                # 查看白名单
-sudo sb web allow remove 5.6.7.8/32   # 移除来源
-sudo sb web public disable            # 收回 127.0.0.1
-sudo systemctl restart sb-web
-```
-
-浏览器访问 `https://你的VPS公网IP:8090`，自签证书会有安全警告，属于正常现象。
-
-**风险提示（务必阅读）：** 面板可执行 `add/del/change` 等写操作，等价于代理服务的完整控制权。公网模式的安全边界依赖两点：①IP 白名单只放行你的 IP；②HTTPS 防止口令被窃听。若宽带 IP 会变动，需同步更新白名单；更稳妥的做法是使用 Cloudflare Tunnel 等零暴露方案（源站不开端口）。
+**风险提示（务必阅读）：** 面板可执行 `add/del/change` 等写操作，等价于代理服务的完整控制权。默认公网开放模式下，**面板密码是唯一防线**，请务必：①在云安全组/防火墙只放行你自己的 IP 访问面板端口；②使用强密码（安装已生成 20 位随机）；③更稳妥的方案是用 Cloudflare Tunnel 等零端口暴露方案。若改为白名单模式，宽带 IP 变动时需同步更新白名单，否则会把自己锁在外面。
 
 ## 目录与文档
 
@@ -135,8 +137,9 @@ sudo systemctl restart sb-web
 
 ## 注意
 
-- 自签证书需客户端开启 `insecure` / `skip-cert-verify`。
-- Web 面板不要直接监听公网；用 SSH 隧道更安全。
+- 自签证书浏览器会提示不安全，属正常；客户端需开启 `insecure` / `skip-cert-verify`。
+- 面板默认对公网开放，密码是唯一防线：务必在云安全组限制面板端口来源，或改用 `--web-allow` / `--web-private`。
+- `/etc/sing-box/web.pass` 以 0600 root 权限保存明文密码，仅供 `sb web info` 查看；任何能以 root 登录的人都能读取。
 - 测试：`bash tests/test.sh`（CLI）、`python3 web/test_web.py`（Web）。
 
 ## License

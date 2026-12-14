@@ -301,6 +301,12 @@ check("公网模式有证书但空白名单仍被拒绝", len(problems) == 1, pr
 problems = mod.public_config_problems(
     {"tls_cert": cert_f, "tls_key": key_f}, mod.parse_cidrs(["203.0.113.7/32"]))
 check("公网模式证书与白名单齐全可启动", len(problems) == 0, problems)
+# 开放模式：open_access=true 时无白名单也可启动（但仍必须有证书）
+problems = mod.public_config_problems(
+    {"tls_cert": cert_f, "tls_key": key_f, "open_access": True}, [])
+check("开放模式有证书无白名单可启动", len(problems) == 0, problems)
+problems = mod.public_config_problems({"open_access": True}, [])
+check("开放模式无证书仍被拒绝（不降级明文）", len(problems) == 2, problems)
 
 # 2) CIDR 白名单判定
 orig_nets = mod.ALLOW_NETS
@@ -311,6 +317,12 @@ check("CIDR 拒绝网段外 IP", not mod.ip_allowed("8.8.8.8"))
 check("CIDR 拒绝非法 IP 字符串", not mod.ip_allowed("not-an-ip"))
 mod.ALLOW_NETS = []
 check("空白名单拒绝所有（fail-closed）", not mod.ip_allowed("203.0.113.7"))
+# 开放模式：CFG.open_access=true 时任意 IP 放行（白名单为空也不拦）
+orig_cfg = mod.CFG
+mod.CFG = {"open_access": True}
+check("开放模式放行任意来源 IP", mod.ip_allowed("8.8.8.8"))
+check("开放模式放行非法来源字符串", mod.ip_allowed("not-an-ip"))
+mod.CFG = orig_cfg
 mod.ALLOW_NETS = orig_nets
 
 # 3) TLS 模式下 Secure Cookie + HSTS
@@ -342,6 +354,13 @@ page = r.read().decode("utf-8")
 check("公网首页不显示 SSH TUNNEL 文案", "SSH TUNNEL REQUIRED" not in page)
 check("公网首页显示 IP ALLOWLIST 文案", "IP ALLOWLIST" in page)
 check("公网首页侧栏不再写 127.0.0.1", "LOCAL ONLY · 127.0.0.1" not in page)
+# 开放模式首页文案：显示 ANY SOURCE 而非白名单
+mod.CFG = {"open_access": True}
+r = opener.open(urllib.request.Request(BASE + "/"), timeout=5)
+page_open = r.read().decode("utf-8")
+check("开放模式首页显示 ANY SOURCE", "ANY SOURCE" in page_open)
+check("开放模式首页不显示 IP ALLOWLIST", "IP ALLOWLIST" not in page_open)
+mod.CFG = orig_cfg
 mod.TLS_ENABLED = False
 
 srv.shutdown()

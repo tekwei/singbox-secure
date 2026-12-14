@@ -3,7 +3,7 @@
 # 设计：安全优先。删除需确认、变更先备份、check 通过才重启、失败回滚。
 set -euo pipefail
 
-# 数字直调：/usr/local/bin/1..27 都是指向本脚本的符号链接。
+# 数字直调：/usr/local/bin/1..30 都是指向本脚本的符号链接。
 # 当以数字名被调用时，把该数字作为第一个参数注入，等价于 `sb <数字>`。
 SELF_NAME=${0##*/}
 NUM_ALIAS=0
@@ -86,6 +86,7 @@ number_to_seq() {
     27) NUMBER_SEQ="help" ;;
     28) NUMBER_SEQ="gen" ;;
     29) NUMBER_SEQ="bin" ;;
+    30) NUMBER_SEQ="web info" ;;
     *)  return 1 ;;
   esac
 }
@@ -171,6 +172,7 @@ interactive_menu() {
  27) help            显示帮助菜单
  28) gen             干跑生成 JSON
  29) bin             透传原生命令
+ 30) web info        查看面板端口/地址/密码
 EOF
 )
     if [[ -z $RESET ]]; then
@@ -184,7 +186,7 @@ EOF
     IFS= read -r ans || return 0
     [[ -n $ans ]] || return 0
     if [[ ! $ans =~ ^[0-9]+$ ]] || ! number_to_seq "$ans"; then
-      warn "无效编号：$ans（1-29）"; continue
+      warn "无效编号：$ans（1-30）"; continue
     fi
     seq=$NUMBER_SEQ; argv=()
     case $ans in
@@ -653,7 +655,7 @@ cmd_uninstall() {
   rm -f "$UNIT" "$WEBUNIT"
   systemctl daemon-reload
   rm -f /var/log/sb-web-audit.log
-  for n in $(seq 1 29); do rm -f "/usr/local/bin/$n"; done
+  for n in $(seq 1 30); do rm -f "/usr/local/bin/$n"; done
   rm -rf "$SBDIR" /usr/local/bin/sb
   ok "已卸载"
 }
@@ -678,7 +680,11 @@ cmd_web() {
         python3 "$SBDIR/web/public.py" allow "$@"
       fi
       ;;
-    *) die "用法：sb web [setup|start|public|allow]" ;;
+    info)
+      [[ -f $SBDIR/web/panelinfo.py ]] || die "缺少面板信息工具 panelinfo.py，请更新到最新版"
+      python3 "$SBDIR/web/panelinfo.py"
+      ;;
+    *) die "用法：sb web [setup|start|public|allow|info]" ;;
   esac
 }
 
@@ -717,9 +723,11 @@ sb v$VERSION  (安全优先的 sing-box 管理 CLI)
   sb update                   更新核心与脚本
   sb web setup                初始化 Web 面板密码
   sb web start                启动 Web 面板（本机默认 127.0.0.1:8090）
-  sb web public enable        开启公网 HTTPS（需 --allow CIDR，可选 --ip/--domain）
+  sb web public enable --any  开启公网 HTTPS + 任意来源访问
+  sb web public enable --allow CIDR  开启公网 HTTPS + IP 白名单
   sb web public disable       关闭公网，收回 127.0.0.1
   sb web allow add|remove|list  管理公网来源 IP 白名单
+  sb web info                 查看面板端口/地址/密码（仅 root）
   sb uninstall                卸载（需输入 DELETE）
 
 数字快捷键（直接敲数字即可，如「3」或「3 19443 auto」；加 sb 前缀也可）：
@@ -752,6 +760,7 @@ sb v$VERSION  (安全优先的 sing-box 管理 CLI)
   27) help            显示本帮助菜单
   28) gen             干跑生成 JSON，不落盘、不重启
   29) bin             白名单透传 sing-box 原生命令
+  30) web info        查看面板端口/地址/密码（仅 root）
 
 安全约定：
   --force  跳过确认（自动化场景慎用）

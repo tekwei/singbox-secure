@@ -8,7 +8,7 @@
 | 版本 | 适用场景 | 额外代价 |
 |---|---|---|
 | CLI 版 | 命令行运维、自动化脚本、最小化依赖 | 无图形界面 |
-| Web 面板版 | 浏览器查看链接/二维码、增删配置 | 需 Python3；多两步初始化；面板仅监听本机，远程要 SSH 隧道 |
+| Web 面板版 | 浏览器查看链接/二维码、增删配置 | 需 Python3；多两步初始化；全量安装后面板公网 HTTPS + 随机端口 |
 
 关键事实：两个版本**共用同一个安装器 `install.sh`**，不是两个独立包。
 Web 面板调用同一个 `sb` CLI，安全逻辑（备份 / `sing-box check` / 回滚 / 删除确认）只有一份实现。
@@ -111,7 +111,7 @@ sb uninstall                       # 需输入 DELETE
 | 23 | update | 更新核心与脚本 | 24 | web setup | 初始化 Web 面板密码 |
 | 25 | web start | 启动 Web 面板 | 26 | uninstall | 卸载 sing-box |
 | 27 | help | 显示帮助菜单 | 28 | gen | 干跑预览（不落盘） |
-| 29 | bin | 原生命令白名单 |  |  |  |
+| 29 | bin | 原生命令白名单 | 30 | web info | 查看面板端口/地址/密码 |
 
 直接敲 `3` 即 add ss（默认全 auto）；带 name 的可 `8 ss-443`。7/8/9/11 不填 name 时会列出已有配置让你选编号。关键词也可模糊匹配：`8 443`、`sb info VMESS`；多命中会列候选让你选。数字只是命令别名，安全逻辑（确认、备份、check、回滚）完全一致。加 `sb` 前缀（如 `sb 3`）同样有效；卸载时会一并删除这些链接。
 
@@ -151,16 +151,21 @@ python3 /etc/sing-box/web/setup.py -p 8091
 python3 /etc/sing-box/web/server.py --port 8091
 ```
 
-面板**默认**绑定 `127.0.0.1`，这是降低暴露面的推荐设计，代价是必须走 SSH 隧道。
+手工 `sb web setup` 启动的是本机模式（`127.0.0.1`），需 SSH 隧道访问。若用**全量一键安装**（`onekey.sh`），面板默认已是公网 HTTPS + 任意 IP 可访问 + 随机端口，用 `sb web info`（数字 30）查看地址、端口与密码。
 
-如需公网直接访问，用公网模式（自签 HTTPS + IP 白名单，缺一不可，否则服务拒绝启动）：
+公网模式有三种来源策略（均强制自签 HTTPS，缺证书服务拒绝启动，绝不降级明文）：
 
 ```bash
+# 1) 任意 IP 可访问（默认）——务必在云安全组限制面板端口来源
+sudo sb web public enable --any --ip 1.2.3.4
+# 2) IP 白名单
 sudo sb web public enable --allow 1.2.3.4/32 --ip 1.2.3.4
+# 3) 收回本机
+sudo sb web public disable
 sudo systemctl restart sb-web
 ```
 
-其中 `--allow` 是来源 IP 白名单（强烈建议只填你自己的 IP），`--ip` 是写入证书 SAN 的 VPS 公网 IP；可用 `sudo sb web allow add/remove/list` 管理白名单，`sudo sb web public disable` 收回本机模式。一键安装时可用 `--web-public --web-allow CIDR --web-ip IP` 直接开启。公网模式为自签证书，浏览器会有安全警告属正常；务必在云安全组仅放行你自己的 IP 访问面板端口。
+`--ip` 是写入证书 SAN 的 VPS 公网 IP；可用 `sudo sb web allow add/remove/list` 管理白名单。`sb web info`（或菜单 30）查看端口/地址/密码，密码来自 `/etc/sing-box/web.pass`（0600 root 明文，仅 root 可读）。一键安装的端口随机分配（20000–60000），可用 `--web-port PORT` 指定、重跑保留原端口。公网模式为自签证书，浏览器会有安全警告属正常；**任意来源模式下密码是唯一防线**，务必在云安全组仅放行你自己的 IP 访问面板端口。
 
 面板功能：登录后可查看状态/配置列表/链接/详情，**点击「编辑」修改端口、密码、加密方式、域名、路径**（只提交变化项，每项独立备份并通过 `sing-box check` 后重启），**点击「二维码」查看可扫描图片**（后端 `/api/qr.png` 实时生成，纯标准库，不联网），增删配置仍保留二次确认。二维码生成器支持版本 1–15 / 纠错 M，超长链接会明确报错。
 

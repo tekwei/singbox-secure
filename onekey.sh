@@ -10,9 +10,11 @@ EXPECT_SB_SHA256="cced3c9670541b9c419e4e28d723aadd15f227bed791b557b09fc3d98db94b
 EXPECT_INSTALL_SHA256="9a47f59d301e2feee806d086d8a82158bfacca6e495a5cbff933a9fda4f61e1a"
 SBDIR=/etc/sing-box
 WEB_CFG="$SBDIR/web.json"
-WEB_PORT=8090
+WEB_PASS_FILE="$SBDIR/web.pass"
+WEB_PORT=0          # 0=首次安装随机分配（20000-60000），已有配置则保留
 RESET_PW=0
-WEB_PUBLIC=0
+WEB_PRIVATE=0       # 退回本机 127.0.0.1 模式（默认公网开放）
+WEB_ALLOW_MODE=0    # 给了 --web-allow 则用白名单模式，否则任意来源
 PUBLIC_ALLOW=()
 PUBLIC_IP=()
 PUBLIC_DOMAIN=()
@@ -29,9 +31,14 @@ while (($#)); do
     --reset-web-password)
       RESET_PW=1 ;;
     --web-public)
-      WEB_PUBLIC=1 ;;
+      # 兼容旧参数：默认已是公网开放模式，此开关保留为显式声明
+      ;;
+    --web-private)
+      WEB_PRIVATE=1 ;;
+    --web-port)
+      shift; [[ -n ${1:-} && $1 =~ ^[0-9]+$ ]] || die "--web-port 需要端口号"; WEB_PORT=$1 ;;
     --web-allow)
-      shift; [[ -n ${1:-} ]] || die "--web-allow 需要 CIDR"; PUBLIC_ALLOW+=("$1") ;;
+      shift; [[ -n ${1:-} ]] || die "--web-allow 需要 CIDR"; PUBLIC_ALLOW+=("$1"); WEB_ALLOW_MODE=1 ;;
     --web-ip)
       shift; [[ -n ${1:-} ]] || die "--web-ip 需要 IP"; PUBLIC_IP+=("$1") ;;
     --web-domain)
@@ -40,22 +47,30 @@ while (($#)); do
       printf '全量一键安装：核心 + CLI + Web 面板 + systemd 服务 + 健康检查\n'
       printf '用法：bash <(wget -qO- .../onekey.sh) [选项]\n'
       printf '  -v, --version          指定 sing-box 版本（默认 latest）\n'
-      printf '  --reset-web-password   即使已有 web.json 也重新生成面板密码\n'
-      printf '  --web-public           开启公网 HTTPS 模式（需至少一条 --web-allow）\n'
-      printf '  --web-allow CIDR       公网来源白名单，可多次（如 1.2.3.4/32）\n'
+      printf '  --reset-web-password   重新生成面板密码（旧密码立即失效）\n'
+      printf '  --web-port PORT        指定面板端口（默认首次安装随机 20000-60000）\n'
+      printf '  --web-private          退回本机模式 127.0.0.1:PORT（默认公网任意 IP 可访问）\n'
+      printf '  --web-allow CIDR       改用 IP 白名单模式，可多次（如 1.2.3.4/32）\n'
       printf '  --web-ip IP            写入证书 SAN 的公网 IP，可多次；缺省自动探测\n'
       printf '  --web-domain DOMAIN    写入证书 SAN 的域名，可多次\n'
-      printf '  注意：公网模式为自签证书 + IP 白名单，务必先在云安全组放行面板端口。\n'
+      printf '  默认：公网 HTTPS + 任意 IP 可访问（自签证书），端口随机；\n'
+      printf '  查看地址/端口/密码：sb web info（或管理菜单 30）。\n'
+      printf '  安全提醒：面板对全网开放，密码是唯一防线，务必在云安全组限制端口来源。\n'
       exit 0 ;;
     *) die "未知参数：$1" ;;
   esac
   shift || true
 done
 
-# 公网模式参数前置校验（fail-closed，尽早失败）
-if (( WEB_PUBLIC )); then
-  (( ${#PUBLIC_ALLOW[@]} > 0 )) || die "--web-public 必须至少提供一条 --web-allow CIDR（如 --web-allow 1.2.3.4/32）"
-  have openssl || die "公网模式需要 openssl 生成证书（apt install openssl）"
+# 参数前置校验（尽早失败）
+(( WEB_PRIVATE == 0 )) && have openssl || {
+  (( WEB_PRIVATE )) || die "默认公网模式需要 openssl 生成证书（apt install openssl，或改用 --web-private 本机模式）"
+}
+if (( WEB_PRIVATE && WEB_ALLOW_MODE )); then
+  die "--web-private 与 --web-allow 冲突：本机模式无公网白名单"
+fi
+if (( WEB_PORT != 0 )) && (( WEB_PORT < 1024 || WEB_PORT > 65535 )); then
+  die "--web-port 需在 1024-65535 之间"
 fi
 
 # ---------- 0. 前置检查 + 依赖并行预装 ----------
@@ -127,18 +142,45 @@ else
   bash "$TMP/install.sh"
 fi
 
-# ---------- 3. 初始化 Web 面板密码 ----------
-log "3/6 初始化 Web 面板密码"
+# ---------- 3. 初始化 Web 面板密码与端口 ----------
+log "3/6 初始化 Web 面板密码与端口"
 WEB_PASS=""
+
+# 已有配置时保留原端口（幂等），除非用户用 --web-port 显式指定。
+if [[ -f $WEB_CFG ]] && (( WEB_PORT == 0 )); then
+  OLD_PORT=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("port",8090))' "$WEB_CFG" 2>/dev/null || echo 8090)
+  [[ $OLD_PORT =~ ^[0-9]+$ ]] && WEB_PORT=$OLD_PORT
+fi
+
 if [[ -f $WEB_CFG && $RESET_PW -eq 0 ]]; then
-  log "web.json 已存在，保留原密码（如需重置加 --reset-web-password）"
+  log "web.json 已存在，保留原密码与端口 $WEB_PORT（如需重置加 --reset-web-password）"
+  if [[ ! -f $WEB_PASS_FILE ]]; then
+    log "注意：web.pass 不存在，旧密码无法从哈希反推；查看密码请加 --reset-web-password"
+  fi
 else
-  # 纯字母数字 20 位，避免特殊字符在复制/输入时出错；用 Python 生成规避管道 SIGPIPE
-  WEB_PASS=$(python3 -c 'import secrets,string; a=string.ascii_letters+string.digits; print("".join(secrets.choice(a) for _ in range(20)))')
-  [[ ${#WEB_PASS} -ge 12 ]] || die "随机密码生成失败"
-  python3 - "$WEB_CFG" "$WEB_PASS" "$WEB_PORT" <<'PY'
-import sys, os, json, hashlib, secrets
-path, pw, port = sys.argv[1], sys.argv[2], int(sys.argv[3])
+  # 一次完成：生成 20 位随机密码、分配可用随机端口、写 web.json（哈希）与 web.pass（明文，0600 root）。
+  # 端口唯一输出给 stdout 供 shell 捕获；密码落 web.pass 供 `sb web info` 读取。
+  WEB_PORT=$(python3 - "$WEB_CFG" "$WEB_PASS_FILE" "$WEB_PORT" <<'PY'
+import sys, os, json, hashlib, secrets, string, socket
+path, pass_path, want_port = sys.argv[1], sys.argv[2], int(sys.argv[3])
+pw = "".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(20))
+if want_port == 0:
+    port = None
+    for _ in range(200):
+        cand = secrets.randbelow(40001) + 20000   # 20000-60000，避开常用端口与特权端口
+        try:
+            s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            s.bind(("0.0.0.0", cand))
+            s.close()
+            port = cand
+            break
+        except OSError:
+            continue
+    if port is None:
+        raise SystemExit("无法分配随机端口")
+else:
+    port = want_port
 salt = secrets.token_hex(16)
 iters = 200000
 dk = hashlib.pbkdf2_hmac("sha256", pw.encode("utf-8"), bytes.fromhex(salt), iters)
@@ -151,13 +193,22 @@ cfg = {
     "audit_log": "/var/log/sb-web-audit.log",
     "password_hash": "pbkdf2$%d$%s$%s" % (iters, salt, dk.hex()),
 }
-os.makedirs(os.path.dirname(path), exist_ok=True)
+d = os.path.dirname(path)
+os.makedirs(d, exist_ok=True)
 with open(path, "w", encoding="utf-8") as f:
     json.dump(cfg, f, ensure_ascii=False, indent=2)
     f.write("\n")
 os.chmod(path, 0o600)
+# 明文密码仅 root 可读，供 `sb web info` 查看；不进 web.json、不进审计、不进 HTTP 响应
+with open(pass_path, "w", encoding="utf-8") as f:
+    f.write(pw + "\n")
+os.chmod(pass_path, 0o600)
+print(port)
 PY
-  log "Web 面板密码已生成（20 位随机，仅本次显示）"
+) || die "面板密码/端口初始化失败"
+  [[ $WEB_PORT =~ ^[0-9]+$ ]] || die "随机端口分配失败"
+  WEB_PASS=$(cat "$WEB_PASS_FILE" 2>/dev/null || true)
+  log "Web 面板密码已生成（20 位随机）；端口 $WEB_PORT"
 fi
 
 # ---------- 4. 安装并启动 systemd 服务 ----------
@@ -168,11 +219,19 @@ systemctl enable sing-box sb-web >/dev/null 2>&1 || true
 systemctl restart sing-box
 systemctl restart sb-web
 
-# ---------- 4b. 公网模式（可选）：签发证书 + 写白名单 + 切换绑定 ----------
-if (( WEB_PUBLIC )); then
-  log "4b/6 配置公网 HTTPS 模式（自签证书 + IP 白名单）"
-  PUB_ARGS=(enable)
-  for c in "${PUBLIC_ALLOW[@]}"; do PUB_ARGS+=(--allow "$c"); done
+# ---------- 4b. 公网模式（默认）：签发证书 + 任意来源/白名单 + 切换绑定 ----------
+if (( WEB_PRIVATE == 0 )); then
+  if (( WEB_ALLOW_MODE )); then
+    log "4b/6 配置公网 HTTPS（自签证书 + IP 白名单 ${#PUBLIC_ALLOW[@]} 条）"
+  else
+    log "4b/6 配置公网 HTTPS（自签证书 + 任意 IP 可访问）"
+  fi
+  PUB_ARGS=(enable --port "$WEB_PORT")
+  if (( WEB_ALLOW_MODE )); then
+    for c in "${PUBLIC_ALLOW[@]}"; do PUB_ARGS+=(--allow "$c"); done
+  else
+    PUB_ARGS+=(--any)
+  fi
   for i in "${PUBLIC_IP[@]}"; do PUB_ARGS+=(--ip "$i"); done
   for d in "${PUBLIC_DOMAIN[@]}"; do PUB_ARGS+=(--domain "$d"); done
   python3 "$SBDIR/web/public.py" -c "$WEB_CFG" "${PUB_ARGS[@]}" \
@@ -184,9 +243,13 @@ if (( WEB_PUBLIC )); then
     log "公网模式启动失败，自动回滚到本机模式"
     python3 "$SBDIR/web/public.py" -c "$WEB_CFG" disable >/dev/null 2>&1 || true
     systemctl restart sb-web >/dev/null 2>&1 || true
-    die "公网模式未能启动，已回滚；请检查证书/白名单配置"
+    die "公网模式未能启动，已回滚；请检查证书/端口配置"
   fi
-  log "公网 HTTPS 已启用，白名单 ${#PUBLIC_ALLOW[@]} 条"
+  if (( WEB_ALLOW_MODE )); then
+    log "公网 HTTPS 已启用，白名单 ${#PUBLIC_ALLOW[@]} 条，端口 $WEB_PORT"
+  else
+    log "公网 HTTPS 已启用，任意 IP 可访问，端口 $WEB_PORT（请务必在云安全组限制来源）"
+  fi
 fi
 
 # ---------- 5. 终检 ----------
@@ -199,7 +262,7 @@ for s in sing-box sb-web; do
   log "$s = active"
 done
 OK=0
-if (( WEB_PUBLIC )); then
+if (( WEB_PRIVATE == 0 )); then
   # 公网模式：本机 HTTPS 自检。证书 SAN 绑定公网 IP，本机 127.0.0.1 名称不匹配，
   # 故此处用 -k 仅跳过本机自检的证书校验；客户端仍须校验证书（自签需导入或跳过）。
   HEALTH_URL="https://127.0.0.1:$WEB_PORT/api/health"
@@ -216,23 +279,32 @@ done
 log "健康检查通过"
 
 # ---------- 6. 汇总 ----------
+PUB_IP=$(python3 "$SBDIR/web/panelinfo.py" 2>/dev/null | sed -n 's/^  访问地址：//p' | head -1)
 printf '\n========== 安装完成 ==========\n'
 printf 'sing-box 版本：%s\n' "$CORE_VER"
-printf 'CLI：sb help（数字快捷键 1-29 可直接敲）\n'
-if (( WEB_PUBLIC )); then
-  PUB_HOST=$(python3 -c 'import json;print(json.load(open("'"$WEB_CFG"'")).get("tls_cert",""))' 2>/dev/null || true)
-  printf 'Web 面板：公网 HTTPS（自签证书 + IP 白名单 %d 条）\n' "${#PUBLIC_ALLOW[@]}"
-  printf '  证书：%s\n' "$PUB_HOST"
-  printf '  白名单：%s\n' "${PUBLIC_ALLOW[*]}"
-  printf '  访问：https://你的VPS公网IP:%d  （浏览器会提示自签证书警告，属正常）\n' "$WEB_PORT"
-  printf '  提醒：务必在云安全组/防火墙仅放行你自己的 IP 访问 %d 端口\n' "$WEB_PORT"
+printf 'CLI：sb help（数字快捷键 1-30 可直接敲）\n'
+if (( WEB_PRIVATE == 0 )); then
+  if (( WEB_ALLOW_MODE )); then
+    printf 'Web 面板：公网 HTTPS（自签证书 + IP 白名单 %d 条）\n' "${#PUBLIC_ALLOW[@]}"
+    printf '  白名单：%s\n' "${PUBLIC_ALLOW[*]}"
+  else
+    printf 'Web 面板：公网 HTTPS（自签证书 + 任意 IP 可访问）\n'
+  fi
+  printf '  面板端口：%s\n' "$WEB_PORT"
+  printf '  访问地址：%s\n' "${PUB_IP:-https://你的VPS公网IP:$WEB_PORT}"
+  printf '  浏览器会提示自签证书警告，属正常，继续访问即可\n'
+  printf '  【安全提醒】面板对全网开放，密码是唯一防线！\n'
+  printf '  请在云安全组/防火墙限制 %s/tcp 的来源 IP（强烈建议）\n' "$WEB_PORT"
 else
-  printf 'Web 面板：http://127.0.0.1:%d\n' "$WEB_PORT"
-  printf 'SSH 隧道：ssh -L %d:127.0.0.1:%d root@你的VPS\n' "$WEB_PORT" "$WEB_PORT"
+  printf 'Web 面板：本机 HTTP\n'
+  printf '  面板端口：%s\n' "$WEB_PORT"
+  printf '  访问地址：http://127.0.0.1:%s\n' "$WEB_PORT"
+  printf '  SSH 隧道：ssh -L %d:127.0.0.1:%d root@你的VPS\n' "$WEB_PORT" "$WEB_PORT"
 fi
 if [[ -n $WEB_PASS ]]; then
-  printf '面板密码：%s   <<< 仅显示一次，请立即保存\n' "$WEB_PASS"
+  printf '  面板密码：%s\n' "$WEB_PASS"
 else
-  printf '面板密码：沿用 web.json 中已设置的密码\n'
+  printf '  面板密码：沿用原密码（查看：sb web info 或菜单 30）\n'
 fi
+printf '查看面板信息（地址/端口/密码）：sb web info  或管理菜单输入 30\n'
 printf '================================\n'

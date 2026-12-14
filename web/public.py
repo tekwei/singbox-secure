@@ -151,8 +151,12 @@ def cmd_enable(a):
     allow, bad = normalize_cidrs(a.allow)
     if bad:
         sys.exit("ERROR: 非法 CIDR：%s" % ", ".join(bad))
-    if not allow:
-        sys.exit("ERROR: 公网模式必须至少指定一条 --allow CIDR（如 1.2.3.4/32）")
+    # 两种来源策略二选一：--any 开放任意来源，否则必须给出白名单。
+    # 两者不可同时指定，避免用户误以为"开放模式"仍有白名单保护。
+    if a.any and allow:
+        sys.exit("ERROR: --any（任意来源）与 --allow（白名单）不可同时使用")
+    if not a.any and not allow:
+        sys.exit("ERROR: 请指定至少一条 --allow CIDR（如 1.2.3.4/32），或用 --any 开放任意来源")
 
     ips = list(a.ip or [])
     if not ips:
@@ -160,21 +164,34 @@ def cmd_enable(a):
         if detected:
             ips = [detected]
     domains = list(a.domain or [])
+    # 开放模式下访问来源不固定，证书 SAN 无法覆盖所有 IP；
+    # 至少放入 127.0.0.1/localhost 保证 SAN 非空且本机自检可校验。
+    if a.any and not ips and not domains:
+        ips = ["127.0.0.1"]
+        domains = ["localhost"]
     cert, key, san = gen_cert(a.cert_dir, ips, domains, a.days)
 
     cfg["host"] = "0.0.0.0"
     cfg["port"] = a.port if a.port else int(cfg.get("port", 8090))
     cfg["tls_cert"] = cert
     cfg["tls_key"] = key
-    cfg["allow_cidrs"] = allow
+    if a.any:
+        cfg["open_access"] = True
+        cfg.pop("allow_cidrs", None)
+    else:
+        cfg["open_access"] = False
+        cfg["allow_cidrs"] = allow
     save_cfg(a.config, cfg)
 
     ip_hint = ips[0] if ips else "<你的VPS公网IP>"
     scheme_host = (domains[0] if domains else ip_hint)
-    print("已开启公网模式")
+    print("已开启公网模式" + ("（任意来源）" if a.any else "（IP 白名单）"))
     print("  监听：0.0.0.0:%d（仅 HTTPS）" % cfg["port"])
     print("  证书 SAN：%s" % san)
-    print("  白名单：%d 条（%s）" % (len(allow), ", ".join(allow)))
+    if a.any:
+        print("  来源：任意 IP（已放开白名单；请务必用云安全组限制面板端口可达 IP）")
+    else:
+        print("  白名单：%d 条（%s）" % (len(allow), ", ".join(allow)))
     print("  访问：https://%s:%d" % (scheme_host, cfg["port"]))
     print("  证书为自签，浏览器会提示不安全，请核对指纹后继续；客户端需跳过证书校验。")
     print("下一步：systemctl restart sb-web，并确认云安全组/VPS 防火墙放行 %d/tcp" % cfg["port"])
@@ -186,6 +203,7 @@ def cmd_disable(a):
     cfg.pop("tls_cert", None)
     cfg.pop("tls_key", None)
     cfg.pop("allow_cidrs", None)
+    cfg.pop("open_access", None)
     save_cfg(a.config, cfg)
     print("已关闭公网模式，面板收回 127.0.0.1（证书文件保留未删除）。")
     print("下一步：systemctl restart sb-web")
@@ -225,7 +243,9 @@ def main():
 
     p = sub.add_parser("enable", help="开启公网模式并签发证书")
     p.add_argument("--allow", action="append", default=[], metavar="CIDR",
-                   help="来源 IP 白名单，可多次；如 1.2.3.4/32（必填）")
+                   help="来源 IP 白名单，可多次；如 1.2.3.4/32（与 --any 二选一）")
+    p.add_argument("--any", action="store_true",
+                   help="开放任意来源访问（不再限制 IP；请另用云安全组限制面板端口）")
     p.add_argument("--ip", action="append", default=[], metavar="IP",
                    help="写入证书 SAN 的公网 IP，可多次；缺省自动探测")
     p.add_argument("--domain", action="append", default=[], metavar="DOMAIN",
