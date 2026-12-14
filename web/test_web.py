@@ -369,9 +369,14 @@ html = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "index.html
 check("选中文本为白底深字", "::selection{background:#ffffff;color:#05090f}" in html)
 check("SNI/域名常用候选已定义", "HOST_PRESETS=[" in html and "www.microsoft.com" in html
       and "www.cloudflare.com" in html and "www.baidu.com" in html)
-check("新增表单 SNI/域名支持候选", "k==='sni'||k==='host'" in html
-      and 'list="host-presets"' in html)
-check("编辑表单域名支持候选", "key==='host'?' list=\"host-presets\"'" in html)
+check("新增表单 SNI/域名带右侧下拉箭头", "k==='sni'||k==='host'" in html
+      and "hostCombo('<input id=\"f-'" in html)
+check("编辑表单域名带右侧下拉箭头", "key==='host'?hostCombo(inp):inp" in html)
+check("下拉箭头控件与事件委托已定义", "function hostCombo(" in html
+      and "function bindHostCombo(" in html and "bindHostCombo();renderTabs()" in html
+      and "host-combo-arrow" in html and "host-combo-menu" in html)
+check("旧 datalist 实现已移除", "list=\"host-presets\"" not in html
+      and "datalist" not in html and "ensureHostPresets" not in html)
 
 srv.shutdown()
 shutil.rmtree(TMP, ignore_errors=True)

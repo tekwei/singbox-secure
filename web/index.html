@@ -114,6 +114,38 @@ button,input,select{font:inherit}
 input,select{width:100%;padding:12px 15px;border:1px solid var(--line);border-radius:3px;background:var(--bg-2);color:var(--text);font-size:var(--fs-md);transition:border-color .2s,box-shadow .2s}
 input::placeholder{color:var(--faint)}
 input:focus,select:focus{outline:none;border-color:var(--cyan);box-shadow:0 0 0 3px var(--cyan-dim)}
+/* SNI / 域名：输入框 + 右侧下拉箭头，可点选预设也可手动输入 */
+.host-combo{position:relative}
+.host-combo input{padding-right:44px}
+.host-combo-arrow{
+  position:absolute;right:1px;top:1px;bottom:1px;width:40px;
+  border:0;border-left:1px solid var(--line);
+  background:var(--panel-3);color:var(--cyan);cursor:pointer;
+  border-radius:0 3px 3px 0;display:grid;place-items:center;
+  transition:background .2s var(--ease)
+}
+.host-combo-arrow:hover{background:var(--cyan-dim)}
+.host-combo-arrow::after{
+  content:"";width:0;height:0;
+  border-left:5px solid transparent;border-right:5px solid transparent;
+  border-top:6px solid var(--cyan)
+}
+.host-combo.open .host-combo-arrow{background:var(--cyan-dim);border-left-color:var(--cyan)}
+.host-combo.open .host-combo-arrow::after{
+  border-top:0;border-bottom:6px solid var(--cyan)
+}
+.host-combo-menu{
+  position:absolute;left:0;right:0;top:calc(100% + 3px);
+  z-index:40;max-height:260px;overflow:auto;
+  background:var(--bg-2);border:1px solid var(--line-2);border-radius:3px;
+  box-shadow:var(--shadow);padding:4px
+}
+.host-combo-menu.hide{display:none}
+.host-combo-opt{
+  padding:8px 10px;cursor:pointer;border-radius:2px;
+  font:var(--fs-sm) var(--mono);color:var(--muted);white-space:nowrap
+}
+.host-combo-opt:hover,.host-combo-opt.on{background:var(--cyan-dim);color:var(--cyan-2)}
 .btn{padding:11px 17px;border:1px solid var(--cyan-dim);background:var(--cyan-dim);color:var(--cyan-2);border-radius:3px;cursor:pointer;font:600 var(--fs-base) var(--mono);letter-spacing:.06em;transition:all .2s var(--ease);position:relative;overflow:hidden}
 :root[data-theme="day"] .btn{color:#006b87}
 .btn:hover:not(:disabled){background:var(--cyan);color:var(--on);box-shadow:var(--glow)}
@@ -664,19 +696,54 @@ $('tb').addEventListener('click',e=>{
 
 /* ---------- 协议表单 ---------- */
 const PROTOS=['reality','hy2','ss','tuic','trojan','vmess'];
-// SNI / 域名常用候选：输入框带 datalist，既能点选也能自行输入任意域名/IP。
+// SNI / 域名常用候选：输入框右侧带下拉箭头，点选预设或自行输入任意域名/IP。
 const HOST_PRESETS=[
   'www.microsoft.com','www.cloudflare.com','www.apple.com','www.google.com',
   'www.bing.com','www.amazon.com','www.youtube.com','www.github.com',
   'www.speedtest.net','www.icloud.com','www.wikipedia.org','www.reddit.com',
   'www.baidu.com','www.qq.com','www.aliyun.com','www.taobao.com','www.jd.com'
 ];
-function ensureHostPresets(){
-  if(document.getElementById('host-presets'))return;
-  const dl=document.createElement('datalist');
-  dl.id='host-presets';
-  dl.innerHTML=HOST_PRESETS.map(v=>'<option value="'+esc(v)+'"></option>').join('');
-  document.body.appendChild(dl);
+// 生成「输入框 + 右侧下拉箭头」组合；inputHtml 为原样 input 标签，取值逻辑不变。
+function hostCombo(inputHtml){
+  const opts=HOST_PRESETS.map(v=>
+    '<div class="host-combo-opt" data-v="'+esc(v)+'">'+esc(v)+'</div>').join('');
+  return '<div class="host-combo">'+inputHtml+
+    '<button type="button" class="host-combo-arrow" aria-label="展开预设域名"></button>'+
+    '<div class="host-combo-menu hide">'+opts+'</div></div>';
+}
+function closeHostCombos(){
+  document.querySelectorAll('.host-combo.open').forEach(el=>{
+    el.classList.remove('open');
+    el.querySelector('.host-combo-menu').classList.add('hide');
+  });
+}
+// 事件委托：箭头展开/收起、选项回填、点击外部关闭（对动态渲染字段同样生效）。
+function bindHostCombo(){
+  if(window._hostComboBound)return;
+  window._hostComboBound=true;
+  document.addEventListener('click',e=>{
+    const arrow=e.target.closest('.host-combo-arrow');
+    if(arrow){
+      const combo=arrow.closest('.host-combo');
+      const wasOpen=combo.classList.contains('open');
+      closeHostCombos();
+      if(!wasOpen){
+        combo.classList.add('open');
+        combo.querySelector('.host-combo-menu').classList.remove('hide');
+      }
+      return;
+    }
+    const opt=e.target.closest('.host-combo-opt');
+    if(opt){
+      const combo=opt.closest('.host-combo');
+      const input=combo.querySelector('input');
+      input.value=opt.getAttribute('data-v');
+      closeHostCombos();
+      input.focus();
+      return;
+    }
+    if(!e.target.closest('.host-combo'))closeHostCombos();
+  });
 }
 const FIELDS={
   reality:[['port','端口','auto'],['uuid','UUID','auto'],['sni','SNI / 域名','www.microsoft.com']],
@@ -713,7 +780,9 @@ function renderFields(){
     '<div><label class="lbl" for="f-'+k+'">'+esc(l)+'</label>'+
     (k==='method'
       ? '<select id="f-'+k+'"><option>2022-blake3-aes-128-gcm</option><option>2022-blake3-aes-256-gcm</option></select>'
-      : '<input id="f-'+k+'"'+(k==='sni'||k==='host'?' list="host-presets"':'')+' value="'+esc(v)+'">')+'</div>'
+      : (k==='sni'||k==='host'
+          ? hostCombo('<input id="f-'+k+'" value="'+esc(v)+'">')
+          : '<input id="f-'+k+'" value="'+esc(v)+'">'))+'</div>'
   ).join('');
 }
 function collectArgs(){
@@ -790,9 +859,9 @@ function fieldHtml(key,label,val,type,secret){
       'placeholder="留空不修改 · auto 自动生成" autocomplete="new-password"></div>';
   }
   const v=val==null?'':String(val);
+  const inp='<input id="e-'+key+'" type="'+(type||'text')+'" data-edit="'+key+'" data-old="'+esc(v)+'" value="'+esc(v)+'">';
   return '<div><label class="lbl" for="e-'+key+'">'+esc(label)+'</label>'+
-    '<input id="e-'+key+'" type="'+(type||'text')+'" data-edit="'+key+'" data-old="'+esc(v)+'" value="'+esc(v)+'"'+
-    (key==='host'?' list="host-presets"':'')+'></div>';
+    (key==='host'?hostCombo(inp):inp)+'</div>';
 }
 function selectHtml(key,label,val,opts){
   const v=val==null?'':String(val);
@@ -968,7 +1037,7 @@ window.addEventListener('scroll',()=>{
 },{passive:true});
 
 /* ---------- 初始化 ---------- */
-ensureHostPresets();renderTabs();renderFields();toggleCustom();
+bindHostCombo();renderTabs();renderFields();toggleCustom();
 window.addEventListener('load',()=>{
   const id=location.hash.replace(/^#/,'');
   if(id)setTimeout(()=>goSection(id,false),80);
