@@ -73,7 +73,8 @@ PY
 [[ $? -eq 0 ]] && pass "开放模式放行任意来源 IP" || fail "开放模式 ACL 判定失败"
 
 # 首页文案：显示 ANY SOURCE
-curl -fsS -k "https://127.0.0.1:$PORT/" | grep -q "ANY SOURCE" \
+curl -fsS -k -o "$TMP/index.html" "https://127.0.0.1:$PORT/"
+grep -q "ANY SOURCE" "$TMP/index.html" \
   && pass "首页显示 ANY SOURCE 文案" || fail "首页文案未切换"
 
 # 登录 + 查看信息（密码不落明文，panelinfo 只显示地址/端口）
