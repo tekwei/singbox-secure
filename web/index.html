@@ -399,6 +399,7 @@ pre{margin:0;padding:14px;white-space:pre-wrap;word-break:break-all;font:var(--f
     </div>
     <div class="tb-center"><span class="date" id="date">—</span><b id="clock">--:--:--</b></div>
     <div class="tb-right">
+      <span id="exposure" class="chip" style="background:var(--panel);color:var(--faint)">模式: 本机</span>
       <span id="svc" class="chip">CONFIG: —</span>
       <button class="btn ghost" onclick="act('check')">校验配置</button>
       <button class="btn ghost" onclick="logout()">退出</button>
@@ -563,6 +564,14 @@ function show(msg,ok){
   $('toasts').appendChild(d);
   setTimeout(()=>d.remove(),5200);
 }
+// 修复（审查 BUG-10）：会话过期时不再只弹 toast 停留在陈旧 ONLINE 快照，
+// 而是清空数据、切回登录视图并明确提示重新登录。
+function forceLogout(reason){
+  S.rows=[];
+  try{sessionStorage.removeItem('sb-ev-cleared');}catch(e){}
+  $('app').classList.add('hide');$('login').classList.remove('hide');
+  $('login-msg').innerHTML='<div class="toast err" style="margin-top:14px;max-width:none">'+esc(reason)+'</div>';
+}
 async function api(action,opts={}){
   const r=await fetch('/api/'+action,{
     method:opts.method||'GET',
@@ -571,6 +580,10 @@ async function api(action,opts={}){
     body:opts.body?JSON.stringify(opts.body):undefined
   });
   let j;try{j=await r.json();}catch(e){throw new Error('HTTP '+r.status);}
+  if(r.status===401&&action!=='login'){
+    forceLogout('会话已过期，请重新登录');
+    const err=new Error('会话已过期，请重新登录');err.sessionExpired=true;throw err;
+  }
   if(!j.ok&&j.error){
     const err=new Error(j.error);
     if(j.confirm_token)err.confirmToken=j.confirm_token;
@@ -698,7 +711,7 @@ function collectArgs(){
 async function doAdd(){
   const proto=S.proto,args=collectArgs();
   if(!args.length){show('请先填写参数',false);return;}
-  openModal('确认部署 · '+esc(PLABEL[proto]||proto),
+  openModal('确认部署 · '+(PLABEL[proto]||proto),
     '参数：<code>'+esc(args.join(' / '))+'</code><br>服务端将先备份，校验通过后重启。',
     async()=>{
       try{
@@ -712,11 +725,11 @@ async function doAdd(){
 /* ---------- 只读操作 ---------- */
 // 链接/详情改为弹窗展示（原先写入页面底部终端，用户看不见，像"没反应"）
 async function showUrl(name){
-  openModal('客户端链接 / '+esc(name),'<div class="busy">正在读取链接…</div>',null);
+  openModal('客户端链接 / '+name,'<div class="busy">正在读取链接…</div>',null);
   try{
     const j=await api('url',{method:'POST',body:{args:[name]}});
     const u=(j.data?.text||j.data?.stdout||'').trim();
-    openModal('客户端链接 / '+esc(name),
+    openModal('客户端链接 / '+name,
       '<div class="kv-label">分享链接</div>'+
       '<pre class="text-view">'+esc(u)+'</pre>'+
       '<div class="hint">复制后导入客户端；面板仅本机可访问。</div>'+
@@ -725,18 +738,18 @@ async function showUrl(name){
   }catch(e){show(e.message,false);closeModal();}
 }
 async function showInfo(name){
-  openModal('配置详情 / '+esc(name),'<div class="busy">正在读取配置…</div>',null);
+  openModal('配置详情 / '+name,'<div class="busy">正在读取配置…</div>',null);
   try{
     const j=await api('info',{method:'POST',body:{args:[name]}});
     const t=(j.data?.text||j.data?.stdout||'').trim();
-    openModal('配置详情 / '+esc(name),
+    openModal('配置详情 / '+name,
       '<div class="kv-label">元数据 JSON</div>'+
       '<pre class="text-view">'+esc(t)+'</pre>',null);
   }catch(e){show(e.message,false);closeModal();}
 }
 function showQr(name){
   const src='/api/qr.png?name='+encodeURIComponent(name);
-  openModal('二维码 / '+esc(name),
+  openModal('二维码 / '+name,
     '<div class="qr-wrap"><img class="qr-img" src="'+src+'" alt="二维码" '+
       'onload="this.style.display=\'\';document.getElementById(\'qr-err\').style.display=\'none\'" '+
       'onerror="this.style.display=\'none\';document.getElementById(\'qr-err\').style.display=\'block\'"></div>'+
@@ -786,7 +799,7 @@ async function editConfig(name){
       ['2022-blake3-aes-128-gcm','2022-blake3-aes-256-gcm']);
     h+=fieldHtml('host',p==='reality'?'SNI / 域名':'域名 / IP',d.sni||d.host);
     if(p==='vmess') h+=fieldHtml('path','路径',d.path);
-    openModal('编辑节点 / '+esc(name),
+    openModal('编辑节点 / '+name,
       '<div class="edit-grid">'+h+'</div>'+
       '<div class="hint">仅提交变化项；每项独立备份，check 通过后重启。密码留空表示不修改，填 auto 自动生成。标识仅小写字母/数字/连字符（1-32 位），改标识会同步重命名文件与 inbound tag。</div>',
       async()=>{
@@ -813,8 +826,12 @@ async function editConfig(name){
           for(const [opt,val] of changes) await writeApi('change',[name,opt,val]);
           let cur=name;
           if(portChange){
-            await writeApi('change',[cur,'port',portChange[1]]);
-            cur=(p||d.protocol||'')+'-'+portChange[1];
+            // 修复（审查 BUG-15）：CLI 的 apply_change 用 10#$val 把端口转成十进制，
+            // 传 0443 时实际 tag 是 xxx-443；前端必须同样归一化，否则后续改名
+            // 必然"未匹配到配置"。
+            const np=String(parseInt(portChange[1],10));
+            await writeApi('change',[cur,'port',np]);
+            cur=(p||d.protocol||'')+'-'+np;
           }
           if(nameChange){
             await writeApi('change',[cur,'name',nameChange[1]]);

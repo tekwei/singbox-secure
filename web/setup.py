@@ -25,9 +25,9 @@ def main():
         if ans not in ("y", "yes"):
             sys.exit("已取消")
 
-    pw = getpass.getpass("设置面板密码（至少 12 位）: ")
-    if len(pw) < 12:
-        sys.exit("ERROR: 密码至少 12 位")
+    pw = getpass.getpass("设置面板密码（至少 8 位）: ")
+    if len(pw) < 8:
+        sys.exit("ERROR: 密码至少 8 位")
     if pw != getpass.getpass("再次输入密码: "):
         sys.exit("ERROR: 两次输入不一致")
 

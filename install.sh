@@ -156,19 +156,24 @@ mkdir -p "$SBDIR/lib" "$SBDIR/web"
 # 必须先把 sb 落地到 $SBDIR，否则下一步从 $SELFDIR/sb 安装会找不到源文件而中断，
 # 造成"二进制已换、脚本没换"的半更新状态。
 [[ -f $SELFDIR/sb ]] || die "缺少 $SELFDIR/sb（源码目录不完整）"
-install -m 0755 "$SELFDIR/sb" "$SBDIR/sb"
+# 修复（审查 BUG-01）：sb update 原地执行时 SELFDIR==SBDIR，GNU install 对同一
+# inode 报 "are the same file" 并返回 1，在 set -e 下中断更新，造成半更新状态。
+# 用 -ef 判断同一文件，相同则跳过，仅复制到真正不同的目标。
+[[ $SELFDIR/sb -ef $SBDIR/sb ]] || install -m 0755 "$SELFDIR/sb" "$SBDIR/sb"
 install -m 0755 "$SELFDIR/sb" /usr/local/bin/sb
 # 数字直调快捷入口：1..30 均指向 sb，直接敲数字即可调用（无需输入 sb）。
 for n in $(seq 1 30); do
   ln -sfn sb "/usr/local/bin/$n"
 done
 for f in "$SELFDIR"/lib/*.sh; do
-  install -m 0644 "$f" "$SBDIR/lib/$(basename "$f")"
+  dst="$SBDIR/lib/$(basename "$f")"
+  [[ $f -ef $dst ]] || install -m 0644 "$f" "$dst"
 done
-install -m 0755 "$SELFDIR/install.sh" "$SBDIR/install.sh"
+[[ $SELFDIR/install.sh -ef $SBDIR/install.sh ]] || install -m 0755 "$SELFDIR/install.sh" "$SBDIR/install.sh"
 if [[ -f $SELFDIR/systemd/sing-box.service ]]; then
   mkdir -p "$SBDIR/systemd"
-  install -m 0644 "$SELFDIR/systemd/sing-box.service" "$SBDIR/systemd/sing-box.service"
+  usrc=$SELFDIR/systemd/sing-box.service; udst=$SBDIR/systemd/sing-box.service
+  [[ $usrc -ef $udst ]] || install -m 0644 "$usrc" "$udst"
 fi
 # Web 面板（需 Python3）；test_*.py 与 init_*.py 仅用于开发/本地演示，不部署到服务器
 # （init_browser_test.py 带固定演示密码，留在生产目录等于留了一个一键重置密码的脚本）
@@ -177,7 +182,8 @@ if have python3; then
     [[ -f $f ]] || continue
     n=$(basename "$f")
     [[ $n == test_* || $n == init_* ]] && continue
-    install -m 0644 "$f" "$SBDIR/web/$n"
+    wdst="$SBDIR/web/$n"
+    [[ $f -ef $wdst ]] || install -m 0644 "$f" "$wdst"
   done
   log "Web 面板已安装到 $SBDIR/web（运行 sb web setup 初始化密码）"
 else

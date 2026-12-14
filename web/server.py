@@ -67,10 +67,13 @@ def _uuid_or_auto(v):
         re.fullmatch(r"[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", v)))
 
 def _host(v):
-    # 与 CLI 的 valid_host 对齐：禁止空标签、首尾连字符/点、下划线
-    return (isinstance(v, str) and 0 < len(v) <= 253 and
-            bool(re.fullmatch(r"[A-Za-z0-9]([A-Za-z0-9.\-]*[A-Za-z0-9])?", v)) and
-            ".." not in v)
+    # 与 CLI 的 valid_host 对齐：修复（审查 BUG-14）按 label 逐段校验，
+    # 禁止 "a-.b" 这种 label 以连字符结尾的写法（原整体正则会放行）。
+    if not (isinstance(v, str) and 0 < len(v) <= 253 and
+            re.fullmatch(r"[A-Za-z0-9]([A-Za-z0-9.\-]*[A-Za-z0-9])?", v)):
+        return False
+    label_re = re.compile(r"[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
+    return all(label_re.fullmatch(label) for label in v.split("."))
 
 def _path(v):
     return isinstance(v, str) and bool(re.fullmatch(r"/[A-Za-z0-9_./\-]+", v)) and ".." not in v
@@ -155,6 +158,10 @@ ROUTES = {
 SESSIONS = {}          # token -> expire_ts
 FAILED = {}            # ip -> (count, until_ts)
 STATE_LOCK = threading.Lock()
+# 修复（审查 BUG-04）：写操作（add/change/del）会经历"备份→写 meta/inbounds→
+# 合并 config→check→restart"，并发时各自 mktemp/mv 会互相覆盖，造成 meta 显示
+# 2 个节点而 config 只有 1 个的静默不一致。用全局写锁串行化所有写动作。
+WRITE_LOCK = threading.Lock()
 CFG = {}
 SB_BIN = SB
 META_DIR = "/etc/sing-box/meta"
@@ -221,6 +228,20 @@ def audit(action, detail, ok, remote="127.0.0.1"):
         "remote": remote,
     }, ensure_ascii=False)
     try:
+        # 修复（审查 BUG-13）：审计日志原无限增长，长期运行占满磁盘。
+        # 写入前若超过 5 MB 则截断保留尾部 2000 行（有界且保留最近证据）。
+        AUDIT_MAX = 5 * 1024 * 1024
+        try:
+            if os.path.getsize(AUDIT_PATH) > AUDIT_MAX:
+                with open(AUDIT_PATH, "rb") as rf:
+                    tail = rf.readlines()[-2000:]
+                tmp = AUDIT_PATH + ".rotate"
+                with open(tmp, "wb") as wf:
+                    wf.writelines(tail)
+                os.chmod(tmp, 0o600)
+                os.replace(tmp, AUDIT_PATH)
+        except OSError:
+            pass
         # 显式 0600：避免依赖 umask 导致其他本机用户可读审计日志
         fd = os.open(AUDIT_PATH, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
         with os.fdopen(fd, "a", encoding="utf-8") as f:
@@ -273,8 +294,18 @@ def valid_session(tok):
     if not tok:
         return False
     with STATE_LOCK:
+        now = time.time()
         exp = SESSIONS.get(tok)
-        if exp and exp > time.time():
+        if exp and exp > now:
+            # 修复（审查 BUG-10/BUG-13）：滑动续期——活跃会话每次访问都顺延 TTL，
+            # 同时顺手清理过期会话与过期失败计数，避免长期运行内存字典无限增长。
+            SESSIONS[tok] = now + SESSION_TTL
+            for k, e in list(SESSIONS.items()):
+                if e < now:
+                    SESSIONS.pop(k, None)
+            for ip, (cnt, until) in list(FAILED.items()):
+                if until and until < now:
+                    FAILED.pop(ip, None)
             return True
         SESSIONS.pop(tok, None)
     return False
@@ -496,6 +527,12 @@ class Handler(BaseHTTPRequestHandler):
                 # 达到阈值即进入锁定，且锁定起点固定，避免后续请求不断续期
                 until = now + LOCK_SECONDS if cnt >= MAX_FAILED else 0
                 FAILED[ip] = (cnt, until)
+                # 修复（审查 BUG-13）：FAILED 按 IP 累积无上限，IPv6 场景可被刷爆内存。
+                # 超过上限时淘汰最旧的未锁定条目。
+                if len(FAILED) > 10000:
+                    stale = [k for k, (_, u) in FAILED.items() if not u]
+                    for k in stale[:len(FAILED) - 10000]:
+                        FAILED.pop(k, None)
             self.audit("login", {"result": "fail"}, False)
             return self.send_json(401, {"ok": False, "error": "密码错误"})
         with STATE_LOCK:
@@ -574,10 +611,16 @@ class Handler(BaseHTTPRequestHandler):
             # sb log 带 -f 会永久阻塞，8s 超时后必然返回错误；
             # 改用非 follow 的 sb logs，取最近 100 行。
             rc, out, err = run_sb(["logs", "100"], timeout=8)
-        else:
+        elif is_write:
+            # 修复（审查 BUG-04）：写操作全程持锁，直到 config.json 合并并
+            # restart 完成，避免并发写各自 mktemp→mv 互相覆盖造成静默不一致。
             cmd = [action] + argv
             if action == "del":
                 cmd.append("--force")  # Web 层已做二次确认，CLI 交互确认无法使用
+            with WRITE_LOCK:
+                rc, out, err = run_sb(cmd)
+        else:
+            cmd = [action] + argv
             rc, out, err = run_sb(cmd)
 
         ok = rc == 0
@@ -597,20 +640,33 @@ class Handler(BaseHTTPRequestHandler):
             if TLS_ENABLED:
                 # 公网模式：把硬编码的本机文案换成真实运行模式，避免误导。
                 # 本机模式保持原样，零回归。
-                host = self.headers.get("Host", "")
+                # 修复（审查 BUG-16）：Host 头来自客户端，原样拼进 HTML 会造成
+                # 反射注入面；统一 html.escape 后再替换。
+                import html
+                host = html.escape(self.headers.get("Host", ""), quote=True)
                 if CFG.get("open_access", False):
                     label = ("%s · HTTPS / 任意来源" % host) if host else "公网 HTTPS · 任意来源"
                     badge = b"PUBLIC HTTPS \xc2\xb7 ANY SOURCE"
                     footer = b"SB-WEB / PUBLIC CONTROL PLANE \xc2\xb7 HTTPS + ANY SOURCE"
+                    exposure = "模式: 公网开放（任意来源）"
+                    exposure_css = "background:#7f1d1d;color:#fecaca"
                 else:
                     label = ("%s · HTTPS / IP 白名单" % host) if host else "公网 HTTPS · IP 白名单"
                     badge = b"PUBLIC HTTPS \xc2\xb7 IP ALLOWLIST"
                     footer = ("SB-WEB / PUBLIC CONTROL PLANE \xc2\xb7 HTTPS + IP ALLOWLIST (%d)" % len(ALLOW_NETS)).encode("utf-8")
+                    exposure = "模式: 公网白名单（%d 条）" % len(ALLOW_NETS)
+                    exposure_css = "background:#78350f;color:#fde68a"
                 body = body.replace(
                     b"127.0.0.1:8090 \xc2\xb7 SSH TUNNEL REQUIRED",
                     label.encode("utf-8"))
                 body = body.replace(b"LOCAL ONLY \xc2\xb7 127.0.0.1", badge)
                 body = body.replace("SB-WEB / LOCAL CONTROL PLANE · 仅绑定 127.0.0.1".encode("utf-8"), footer)
+                # 修复（审查 BUG-05）：顶栏常驻显示当前暴露模式，运维人员一眼可见
+                # 面板是否对全网开放，避免"以为在本机"的误判。
+                body = body.replace(
+                    b'<span id="exposure" class="chip" style="background:var(--panel);color:var(--faint)">\xe6\xa8\xa1\xe5\xbc\x8f: \xe6\x9c\xac\xe6\x9c\xba</span>',
+                    ('<span id="exposure" class="chip" style="%s">%s</span>' %
+                     (exposure_css, html.escape(exposure, quote=True))).encode("utf-8"))
         except OSError:
             body = b"<h1>index.html missing</h1>"
         self.send_response(200)
@@ -634,6 +690,25 @@ class Handler(BaseHTTPRequestHandler):
 class WebServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
+    # 修复（审查 BUG-06）：不在监听 socket 上 wrap_socket（那会让 accept() 线程
+    # 亲自做 TLS 握手，一个发半截 ClientHello 的慢连接即可阻塞整个面板）。
+    # 改为在 get_request() 中接受连接后、交给工作线程前，对每个连接单独握手；
+    # 配合 handshake 超时，恶意慢连接只占用自己的线程，不影响 accept 循环。
+    tls_ctx = None
+
+    def get_request(self):
+        sock, addr = super().get_request()
+        if self.tls_ctx is not None:
+            sock.settimeout(10)  # 握手超时：慢连接最多占用 10 秒
+            try:
+                sock = self.tls_ctx.wrap_socket(sock, server_side=True)
+            except (ssl.SSLError, OSError):
+                sock.close()
+                # 抛回给 serve_forever 的 _handle_request_noblock：它会忽略无效
+                # 请求并继续 accept，不会像监听 socket 握手失败那样中断服务。
+                raise
+            sock.settimeout(None)  # 握手后恢复正常阻塞读写（工作线程内）
+        return sock, addr
 
 
 def public_config_problems(cfg, allow_nets):
@@ -687,8 +762,11 @@ def main():
         TLS_ENABLED = True
 
     srv = WebServer((host, port), Handler)
+    # 修复（审查 BUG-06）：握手改为每连接线程内完成（见 WebServer.get_request），
+    # 监听 socket 不再 wrap，慢连接无法阻塞 accept 循环。
+    srv.socket.settimeout(10)
     if TLS_ENABLED:
-        srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
+        srv.tls_ctx = ctx
         scheme = "https"
         if CFG.get("open_access", False):
             print("安全警告：面板对任意来源开放（仅 HTTPS + 密码保护）。请务必在云安全组限制 8090 等面板端口的可达 IP。",

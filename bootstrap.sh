@@ -65,6 +65,26 @@ tar -xzf "$TMP/src.tar.gz" -C "$TMP" --strip-components=1 || die "源码包解�
 [[ -f "$TMP/sb" && -f "$TMP/install.sh" && -f "$TMP/lib/common.sh" ]] \
   || die "源码包不完整"
 
+# 修复（审查 BUG-07）：原只校验 sb 与 install.sh，lib/*.sh、web/*.py、systemd/*
+# 可被同包替换而校验全过。改为内嵌全量清单（安装器自身是信任根），逐个校验
+# 所有会被 root 执行/加载的运行时文件。
+cat > "$TMP/.expected-sha256" <<'SUMS'
+91b14c270d909b213d7877b69e416509478f4c5660b965878ee44d50848c9372  sb
+05317b2e3104b44c2f9f9312c6dde5b77dfbcbdae8c717dc4d66bbd074b3d392  install.sh
+e8a7eeefeb49de89beeb57657b7257bebd942fcf15d4cbf02421150c1557d9f6  lib/common.sh
+27e83515c70d394840e745926864b27388faf5603fe6ee58aba50ce9af5ce2c0  lib/config.sh
+1ba4db43dc2226711a8857766e57107218b2f37d090756e539213033bcdd31ef  lib/protocols.sh
+d162dc7f45bc3f9b04ab9f1c6e7b71c07e1e5416e90bbce8a8e2c78e3b1b167d  web/server.py
+5374b701dbc128b26776ebdaab0558d61cca58d7499207776d7495838796ae53  web/setup.py
+1a41bc68f7ced8177fa745450193f9e2ed0bc86d47a8f70460c3f658ffb5ec12  web/public.py
+92886eb8b41aa63376dbe81169e2e79ef23a888794bbea0d9a510a1b54255b61  web/panelinfo.py
+a2d6d31a3e14517089b915cd2cfb639b1ced4d221d50521dc624c7995888a7c4  web/qrcode.py
+67725ff29face98f2d8f0473ce60b9c47be004195bed600fa81a63020ee38ee7  web/index.html
+de221df993fbb43dab914312b26b0e09958479372c053aa997ec9ae71465d090  systemd/sing-box.service
+ca694fcee41924caa2bafbb71d8070f56afe91897addc89da64c4cf9390c4dac  systemd/sb-web.service
+SUMS
+( cd "$TMP" && sha256sum -c .expected-sha256 ) || die "源码完整性校验失败（存在被篡改的文件，已拒绝安装）"
+rm -f "$TMP/.expected-sha256"
 SB_SHA=$(sha256sum "$TMP/sb" | awk '{print $1}')
 [[ "$SB_SHA" == "$EXPECT_SB_SHA256" ]] || die "sb 校验失败（可能下载被篡改）"
 

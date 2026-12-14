@@ -129,7 +129,7 @@ sb bin format -c /etc/sing-box/config.json
 前置：第 2 节已执行成功，服务器有 `python3`。
 
 ```bash
-# 1. 初始化密码（交互式，至少 12 位，两次输入）
+# 1. 初始化密码（交互式，至少 8 位，两次输入）
 sb web setup
 #    生成 /etc/sing-box/web.json，权限 600
 

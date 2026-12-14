@@ -35,6 +35,10 @@ source "$SELF/lib/config.sh"
 source "$SELF/lib/protocols.sh"
 
 VERSION=1.0.0
+# 修复（审查 BUG-03）：Reality handshake.server 必须是外部真实 TLS 1.3 站点。
+# 原实现默认取本机公网 IP（server_ip），握手目标指向自己，节点不可用。
+# 统一默认值为公共可达站点，并与 Web 面板 FIELDS.reality 保持一致。
+REALITY_DEFAULT_SNI=${REALITY_DEFAULT_SNI:-www.microsoft.com}
 
 # ---------- 全局参数 ----------
 # 修复（审查 P3）：原先全局摘掉 -f，若某个参数值恰好是 "-f"（如密码）会被吞。
@@ -249,14 +253,22 @@ cmd_add() {
   case $proto in
     reality|r)
       port=$(resolve "${1:-auto}" port); check_port "$port"
+      # 修复（审查 BUG-02）：显式/auto 端口都查系统占用与自身 meta 重复。
+      # sing-box check 不绑定端口，冲突会让全部节点 FATAL 下线却提示成功。
+      if [[ ${DRY_RUN:-0} == 0 ]]; then check_port_available "$port"; fi
       uuid=$(resolve "${2:-auto}" uuid); check_uuid "$uuid"
-      sni=${3:-$(auto_val host)}; check_host "$sni"
+      # 修复（审查 BUG-03）：默认用外部真实 TLS 站点，而非本机公网 IP 自握手。
+      sni=${3:-$REALITY_DEFAULT_SNI}; check_host "$sni"
+      if valid_ip "$sni"; then
+        warn "SNI 传的是 IP：$sni —— Reality 握手目标是外部站点，仅当该 IP:443 提供 TLS1.3 时可用"
+      fi
       tag="reality-$port"
       [[ ${DRY_RUN:-0} == 0 && -e $MDIR/$tag.json ]] && die "名称已存在：$tag（请先 del）"
       with_transaction "add $tag" add_reality "$tag" "$port" "$uuid" "$sni"
       ;;
     hy2|hy|hysteria2)
       port=$(resolve "${1:-auto}" port); check_port "$port"
+      if [[ ${DRY_RUN:-0} == 0 ]]; then check_port_available "$port"; fi
       pass=$(resolve "${2:-auto}" pass)
       host=$(resolve "${3:-auto}" host); check_host "$host"
       tag="hy2-$port"
@@ -265,6 +277,7 @@ cmd_add() {
       ;;
     ss|shadowsocks)
       port=$(resolve "${1:-auto}" port); check_port "$port"
+      if [[ ${DRY_RUN:-0} == 0 ]]; then check_port_available "$port"; fi
       local_pass=${2:-auto}
       method=${3:-auto}
       if [[ $method == auto ]]; then method=2022-blake3-aes-128-gcm; fi
@@ -278,6 +291,9 @@ cmd_add() {
       ;;
     tuic)
       port=$(resolve "${1:-auto}" port); check_port "$port"
+      # 修复（审查 BUG-02）：显式/auto 端口都查系统占用与自身 meta 重复。
+      # sing-box check 不绑定端口，冲突会让全部节点 FATAL 下线却提示成功。
+      if [[ ${DRY_RUN:-0} == 0 ]]; then check_port_available "$port"; fi
       uuid=$(resolve "${2:-auto}" uuid); check_uuid "$uuid"
       host=$(resolve "${3:-auto}" host); check_host "$host"
       tag="tuic-$port"
@@ -286,6 +302,7 @@ cmd_add() {
       ;;
     trojan)
       port=$(resolve "${1:-auto}" port); check_port "$port"
+      if [[ ${DRY_RUN:-0} == 0 ]]; then check_port_available "$port"; fi
       pass=$(resolve "${2:-auto}" pass)
       host=$(resolve "${3:-auto}" host); check_host "$host"
       tag="trojan-$port"
@@ -294,6 +311,9 @@ cmd_add() {
       ;;
     vmess|ws)
       port=$(resolve "${1:-auto}" port); check_port "$port"
+      # 修复（审查 BUG-02）：显式/auto 端口都查系统占用与自身 meta 重复。
+      # sing-box check 不绑定端口，冲突会让全部节点 FATAL 下线却提示成功。
+      if [[ ${DRY_RUN:-0} == 0 ]]; then check_port_available "$port"; fi
       uuid=$(resolve "${2:-auto}" uuid); check_uuid "$uuid"
       host=$(resolve "${3:-auto}" host); check_host "$host"
       path=$(resolve "${4:-auto}" path); check_path "$path"
@@ -461,12 +481,17 @@ cmd_change() {
     if [[ $newtag != "$tag" ]]; then
       [[ -e $INDIR/$newtag.json || -e $MDIR/$newtag.json ]] && die "目标名称已存在：$newtag（请先 del）"
     fi
-    local fm fp
-    for fm in "$MDIR"/*.json; do
-      [[ -f $fm && $fm != "$mf" ]] || continue
-      fp=$(jq -r '.port // ""' "$fm" 2>/dev/null)
-      [[ $fp == "$np" ]] && die "端口 $np 已被配置 $(basename "$fm" .json) 占用"
-    done
+    # 修复（审查 BUG-02）：除自身 meta 查重外，补系统级端口占用检查，
+    # 并排除自身当前端口（change port 到自身已占端口应允许，仅 tag 变化场景）。
+    local owner
+    if owner=$(port_in_meta "$np" "$tag"); then
+      die "端口 $np 已被配置 $owner 占用"
+    fi
+    # 自身端口变更后当前端口会释放：系统占用检查仅在目标端口 != 当前端口时执行
+    local curport; curport=$(jq -r '.port // ""' "$mf")
+    if [[ $np != "$curport" ]] && port_in_use "$np"; then
+      die "端口 $np 已被系统其它进程占用（请先停掉该进程或换端口）"
+    fi
   elif [[ $opt == name ]]; then
     # 标识重命名：校验合法性、目标占用；仍在 with_transaction 内，失败可回滚。
     check_tag "$val"
@@ -625,11 +650,11 @@ cmd_list() {
     jq -r '[.tag, .protocol, (.port|tostring), (.host // .sni // "")] | @tsv' "$mf" 2>/dev/null
   done
 }
-cmd_status() { service_status; }
+cmd_status() { service_status; cert_expiry_warn; }
 cmd_start()  { service_start; ok "已启动"; }
 cmd_stop()   { service_stop; ok "已停止"; }
 cmd_restart(){ validate_config || die "配置校验失败，未重启"; service_restart || die "服务重启失败"; ok "已重启"; }
-cmd_check()  { validate_config && ok "配置校验通过" || die "配置校验失败"; }
+cmd_check()  { validate_config && ok "配置校验通过" || die "配置校验失败"; cert_expiry_warn; }
 
 # 非 follow 的日志读取：供 Web 面板调用，避免 journalctl -f 永久阻塞
 cmd_logs() {

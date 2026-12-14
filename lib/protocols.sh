@@ -52,7 +52,27 @@ ensure_cert() {
     return 0
   fi
   mkdir -p "$CDIR" || die "无法创建证书目录 $CDIR"
+  # 修复（审查 BUG-12）：原逻辑只在证书文件缺失时生成，固定 90 天无到期检测，
+  # 三个月后过期仅严格客户端报错、sb status 无任何提示。这里加剩余天数检测：
+  # 剩余 < 30 天自动重签，避免静默过期。
+  local need_gen=0
   if [[ ! -s $cert || ! -s $key ]]; then
+    need_gen=1
+  elif have_cmd openssl; then
+    local enddate endepoch now remaining
+    enddate=$(openssl x509 -enddate -noout -in "$cert" 2>/dev/null | cut -d= -f2)
+    if [[ -z $enddate ]] || ! endepoch=$(date -d "$enddate" +%s 2>/dev/null); then
+      need_gen=1   # 读不出有效期视为无效证书，重签
+    else
+      now=$(date +%s)
+      remaining=$(( (endepoch - now) / 86400 ))
+      if (( remaining < 30 )); then
+        log "证书 $host 剩余 $remaining 天（<30），自动重签"
+        need_gen=1
+      fi
+    fi
+  fi
+  if (( need_gen )); then
     log "为 $host 生成自签 ECDSA P-256 证书（90 天）"
     local san
     if valid_ip "$host"; then
@@ -237,6 +257,26 @@ add_vmess() {
     --arg insecure "$insecure" --arg created "$(date -u +%FT%TZ)" \
     '{tag:$tag, protocol:$protocol, port:$port, uuid:$uuid, host:$host,
       sni:$sni, path:$path, insecure:$insecure, created:$created}'
+}
+
+# 扫描所有证书有效期，剩余 < 15 天告警（供 sb status / sb check 调用）。
+# 不修改任何文件，仅输出 WARN 到 stderr。
+cert_expiry_warn() {
+  have_cmd openssl || return 0
+  local f enddate endepoch now remaining days
+  now=$(date +%s)
+  for f in "$CDIR"/*.crt; do
+    [[ -f $f ]] || continue
+    enddate=$(openssl x509 -enddate -noout -in "$f" 2>/dev/null | cut -d= -f2)
+    [[ -n $enddate ]] || continue
+    endepoch=$(date -d "$enddate" +%s 2>/dev/null) || continue
+    remaining=$(( (endepoch - now) / 86400 ))
+    days=$remaining
+    (( days < 0 )) && days="已过期 $((-remaining)) 天"
+    if (( remaining < 15 )); then
+      warn "证书 $(basename "$f") $days（会在变更时自动重签，或手动删除后重建）"
+    fi
+  done
 }
 
 # ---------- 客户端 URL ----------

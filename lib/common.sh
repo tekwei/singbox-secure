@@ -131,23 +131,53 @@ atomic_write() {
 valid_port()  { [[ $1 =~ ^[0-9]+$ ]] && (( 10#$1 >= 1 && 10#$1 <= 65535 )); }
 valid_uuid()  { [[ $1 =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]; }
 valid_tag()   { [[ $1 =~ ^[a-z0-9][a-z0-9-]{0,31}$ ]]; }
-valid_domain(){ [[ $1 =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ]] && [[ $1 != *..* ]] && (( ${#1} <= 253 )); }
+# 修复（审查 BUG-14）：原正则只约束整串首尾，"a-.b" 这类 label 以连字符结尾的
+# 写法能通过，但 DNS 会拒绝，导致后续证书/握手报难以排查的错。改为按 label
+# 逐段校验：每段以字母数字开头和结尾，中间可含连字符，长度 <=63。
+valid_domain(){
+  local s=$1 label
+  [[ $s =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ]] || return 1
+  (( ${#s} <= 253 )) || return 1
+  local IFS=.
+  for label in $s; do
+    [[ $label =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$ ]] || return 1
+  done
+}
 valid_ipv4()  { [[ $1 =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] && local o && for o in ${1//./ }; do ((o<=255)) || return 1; done; }
 # 修复（审查 P2-5）：IPv6 字面量校验——只许十六进制组与冒号，:: 最多一次，
 # 组数不超过 8；拒绝任何注入字符（进证书 CN / 文件名 / URL 前的安全底线）。
 valid_ipv6()  {
   local s=$1
   [[ $s == *:* ]] || return 1
-  [[ $s =~ ^[0-9a-fA-F:]+$ ]] || return 1
   [[ $s != *:::* ]] || return 1                       # 禁止 3 个以上连续冒号
-  # :: 最多出现一次：去掉所有 :: 后应只剩一个 :: 或没有
-  [[ ${s//::/} == "$s" || ${s//::/::} == "$s" ]] || return 1
+  # 修复（审查 BUG-08）：原判断 ${s//::/::} 恒等于原串使 || 恒真，":: 最多一次"
+  # 形同虚设，1::2::3 被错误放行。改为计数式：:: 出现次数 <= 1。
+  # 同时支持 IPv4-mapped 写法 ::ffff:1.2.3.4（尾段是点分 IPv4）。
+  local tail=${s##*:}
+  if [[ $tail == *.* ]]; then
+    # IPv4-mapped/嵌入写法（::ffff:1.2.3.4）：把尾部 IPv4 换成两个十六进制组
+    # 再走标准校验。1.2.3.4 -> 102:304，组数按标准 IPv6 计。
+    valid_ipv4 "$tail" || return 1
+    local o1 o2 o3 o4
+    IFS=. read -r o1 o2 o3 o4 <<<"$tail"
+    local hex; printf -v hex '%x:%x' "$((10#$o1*256+10#$o2))" "$((10#$o3*256+10#$o4))"
+    s="${s%:*}:$hex"
+  fi
+  [[ $s =~ ^[0-9a-fA-F:]+$ ]] || return 1
+  local dbl; dbl=$(grep -o '::' <<<"$s" | wc -l)
+  (( dbl <= 1 )) || return 1
   local IFS=: part groups=0 empties=0
   for part in $s; do
-    if [[ -z $part ]]; then (( empties++ )); else (( groups++ )); fi
+    if [[ -z $part ]]; then (( empties++ )); else
+      (( ${#part} <= 4 )) || return 1
+      (( groups++ ))
+    fi
   done
   if (( empties == 0 )); then (( groups == 8 )) || return 1
-  else (( groups <= 7 )) || return 1; fi
+  else
+    (( dbl == 1 )) || return 1
+    (( groups <= 7 )) || return 1
+  fi
 }
 valid_ip()    { valid_ipv4 "$1" || valid_ipv6 "$1"; }
 # 路径白名单：只许字母数字、下划线、连字符、点、斜杠；且禁止 .. 段
@@ -162,16 +192,92 @@ check_domain(){ valid_domain "$1" || die "域名非法：'$1'"; }
 check_host()  { valid_host "$1"  || die "域名/IP 非法：'$1'"; }
 check_path()  { valid_path "$1"  || die "路径非法：'$1'（只许 [A-Za-z0-9_./-] 且不含 ..）"; }
 
+# 端口是否被系统其它进程占用（TCP 或 UDP 任一协议被占即冲突）。
+# 返回 0=占用。现代化为协议感知：ss 分别检查 tcp/udp，避免 UDP-only 端口漏检。
 port_in_use() {
   local p=$1
-  # 仅检测 TCP/UDP 监听，避免 ls 目录对象被误判；检查失败不阻断
   if have_cmd ss; then
     ss -H -lntu 2>/dev/null | awk -v p="$p" '$4 ~ ":"p"$" {found=1} END{exit !found}' && return 0
   fi
   if have_cmd lsof; then
     lsof -nP -iTCP:"$p" -sTCP:LISTEN >/dev/null 2>&1 && return 0
+    lsof -nP -iUDP:"$p" >/dev/null 2>&1 && return 0
   fi
   return 1
+}
+
+# 端口是否已被本工具自己的另一个配置占用（跨协议唯一）。
+# 排除 exclude_tag：change 改端口时允许沿用自身旧端口。
+# 返回 0=冲突，并回显占用者 tag。
+port_in_meta() {
+  local p=$1 exclude=${2:-} fm fp ftag
+  for fm in "$MDIR"/*.json; do
+    [[ -f $fm ]] || continue
+    ftag=$(basename "$fm" .json)
+    [[ $ftag == "$exclude" ]] && continue
+    fp=$(jq -r '.port // ""' "$fm" 2>/dev/null | tr -d '\r')
+    [[ $fp == "$p" ]] && { printf '%s' "$ftag"; return 0; }
+  done
+  return 1
+}
+
+# 变更放行前的统一端口冲突检查：系统占用 + 自身 meta 重复。
+# 成功返回 0；冲突时 die 并说明占用者（die 在 with_transaction 外调用，零副作用）。
+check_port_available() {
+  local p=$1 exclude=${2:-} owner
+  if owner=$(port_in_meta "$p" "$exclude"); then
+    die "端口 $p 已被配置 $owner 占用（跨协议端口必须唯一）"
+  fi
+  if port_in_use "$p"; then
+    die "端口 $p 已被系统其它进程占用（请先停掉该进程或换端口）"
+  fi
+  return 0
+}
+
+# 重启后健康复核：等待服务进入 active 状态。
+# TCP/UDP 监听复核由 service_restart 调用 wait_ports_listening 完成。
+service_active() {
+  systemctl is-active --quiet "$SERVICE" 2>/dev/null
+}
+
+# 等待指定端口进入监听态（最多 wait 秒，每 0.4s 轮询一次）。
+# 无 ss/lsof 时跳过（不因缺少工具而误判失败）。
+wait_ports_listening() {
+  local ports=("$@") i t=0 have_tool=0 f
+  # 自检：ss 必须能给出可用的监听输出（测试 shim / 无权限环境 ss 无 stdout），
+  # 否则跳过复核，避免把"探测不到"误判成"端口未监听"。
+  local use_ss=0
+  if have_cmd ss; then
+    local probe; probe=$(ss -H -lntu 2>/dev/null | head -1)
+    [[ -n $probe ]] && { have_tool=1; use_ss=1; }
+  fi
+  have_cmd lsof && have_tool=1
+  (( have_tool == 0 )) && return 0
+  while (( t < 15 )); do
+    local all=1
+    for f in "${ports[@]}"; do
+      [[ -n $f ]] || continue
+      if (( use_ss )); then
+        ss -H -lntu 2>/dev/null | awk -v p="$f" '$4 ~ ":"p"$" {found=1} END{exit !found}' || all=0
+      else
+        lsof -nP -iTCP:"$f" -sTCP:LISTEN >/dev/null 2>&1 || \
+          lsof -nP -iUDP:"$f" >/dev/null 2>&1 || all=0
+      fi
+    done
+    (( all == 1 )) && return 0
+    sleep 0.4
+    t=$((t+1))
+  done
+  return 1
+}
+
+# 收集当前 meta 中所有端口（用于重启后监听复核）
+all_configured_ports() {
+  local fm
+  for fm in "$MDIR"/*.json; do
+    [[ -f $fm ]] || continue
+    jq -r '.port // empty' "$fm" 2>/dev/null
+  done
 }
 
 rand_port() {
@@ -196,9 +302,12 @@ new_uuid()      { "$BIN" generate uuid 2>/dev/null || cat /proc/sys/kernel/rando
 # ---------- 备份 / 回滚 ----------
 backup_create() {
   local reason=${1:-manual} id dst
-  id="$(date '+%Y%m%d-%H%M%S')-$(rand_hex 2)"
-  dst="$BDIR/$id"
-  mkdir -p "$dst"
+  # 修复（审查 BUG-17）：原 ID 仅 4 位十六进制（65536 种），同秒并发可碰撞且
+  # mkdir -p 不报错，两路备份写进同一目录互相覆盖。改用 mktemp -d 原子创建，
+  # 6 位随机后缀由 mktemp 保证同目录内唯一（X 越多熵越高）。
+  local ts; ts="$(date '+%Y%m%d-%H%M%S')"
+  dst=$(mktemp -d "$BDIR/$ts.XXXXXX") || die "创建备份目录失败"
+  id=$(basename "$dst")
   [[ -f $CONF ]] && cp -p "$CONF" "$dst/config.json"
   [[ -d $INDIR ]] && cp -rp "$INDIR" "$dst/inbounds"
   [[ -d $MDIR ]] && cp -rp "$MDIR" "$dst/meta"
@@ -208,7 +317,8 @@ backup_create() {
   chmod 600 "$SBDIR/.last_backup"
   # 轮转：最多保留 20 份，按目录名（时间戳开头）升序淘汰最旧
   local keep=${BACKUP_KEEP:-20} arr=() i=0
-  for d in "$BDIR"/[0-9]*-*; do
+  # 同时匹配新格式（时间戳.后缀）与旧格式（时间戳-后缀）
+  for d in "$BDIR"/[0-9]*; do
     [[ -d $d ]] && arr+=("$d")
   done
   if ((${#arr[@]} > keep)); then
@@ -242,7 +352,9 @@ rollback() {
     [[ -f $SBDIR/.last_backup ]] || die "没有可回滚的备份"
     id=$(cat "$SBDIR/.last_backup")
   fi
-  [[ $id =~ ^[0-9]{8}-[0-9]{6}-[0-9a-f]{4}$ ]] || { printf 'ERROR: 备份 ID 非法：%s\n' "$id" >&2; return 1; }
+  # 兼容新旧两种 ID：新 mktemp 格式 YYYYmmdd-HHMMSS.XXXXXX，旧格式 YYYYmmdd-HHMMSS-xxxx
+  [[ $id =~ ^[0-9]{8}-[0-9]{6}\.[A-Za-z0-9]{6}$ || $id =~ ^[0-9]{8}-[0-9]{6}-[0-9a-f]{4}$ ]] \
+    || { printf 'ERROR: 备份 ID 非法：%s\n' "$id" >&2; return 1; }
   src="$BDIR/$id"
   [[ -d $src ]] || { printf 'ERROR: 备份不存在：%s\n' "$id" >&2; return 1; }
   [[ -d $src/inbounds && -d $src/meta ]] || { printf 'ERROR: 备份不完整：%s\n' "$id" >&2; return 1; }
