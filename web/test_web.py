@@ -398,10 +398,34 @@ check("删除采用乐观移除并即时重绘",
       "S.rows.splice(idx,1)[0]" in html and "if(removed)renderRows();" in html)
 check("删除失败回滚该行", "S.rows.splice(idx<0?S.rows.length:idx,0,removed)" in html)
 check("删除后 finally 无条件对账服务端",
-      "}finally{" in html and "await loadList();" in html and "await loadSystem();" in html)
+      "}finally{" in html and "endWrite();await refreshAll();" in html)
 # 后端写操作超时放宽，避免服务端已删却误报 502
 server_src = open(os.path.join(HERE, "server.py"), encoding="utf-8").read()
 check("写操作超时放宽至120s", "run_sb(cmd, timeout=120)" in server_src)
+
+# ---------- 部署/编辑即时刷新 + 防重复提交（重复节点修复） ----------
+# 根因：写事务耗时长且无串行锁，用户重复点确认 → auto 端口每次不同 → 累积多个相同节点；
+#       且失败/超时分支不刷新，视图停留在旧快照，进一步诱导重复点击。
+check("矩阵按 tag 去重兜底（防重复节点）",
+      "const seen=Object.create(null);" in html and
+      "const rows=S.rows.filter(r=>" in html and
+      "if(!k||seen[k])return false;seen[k]=1;return true;" in html)
+check("写操作串行锁已定义",
+      "function tryBeginWrite()" in html and "if(S.busy)" in html and
+      "S.busy=true;return true;" in html and "function endWrite(){S.busy=false;}" in html)
+check("统一对账函数已定义", "async function refreshAll()" in html and
+      "await Promise.all([loadList(),loadSystem()])" in html)
+check("部署路径加写锁+忙碌反馈+无条件对账",
+      "async function doAdd(){" in html and
+      "if(S.busy){show('上一个操作仍在执行，请稍候…',false);return;}" in html and
+      "show('正在部署，事务含重启与端口校验，请稍候…',true);" in html and
+      "finally{endWrite();await refreshAll();}" in html)
+check("编辑路径加写锁+无条件对账",
+      "if(!tryBeginWrite())return;" in html and
+      "endWrite();show('没有需要保存的变化',false);return;" in html)
+check("删除路径加写锁+统一对账",
+      "async function askDel(name){" in html and
+      "if(S.busy){show('上一个操作仍在执行，请稍候…',false);return;}" in html)
 
 srv.shutdown()
 shutil.rmtree(TMP, ignore_errors=True)

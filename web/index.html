@@ -559,7 +559,7 @@ pre{margin:0;padding:14px;white-space:pre-wrap;word-break:break-all;font:var(--f
 
 <script>
 'use strict';
-const S={token:'',rows:[],confirmFn:null,proto:'reality',evCleared:false};
+const S={token:'',rows:[],confirmFn:null,proto:'reality',evCleared:false,busy:false};
 try{S.evCleared=sessionStorage.getItem('sb-ev-cleared')==='1';}catch(e){}
 const $=id=>document.getElementById(id);
 const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -632,6 +632,18 @@ async function writeApi(action,args){
     return await api(action,{method:'POST',body:{args,confirm:e.confirmToken}});
   }
 }
+// 写操作串行锁：部署/编辑/删除事务包含备份→check→restart→端口确认，耗时可达数十秒。
+// 期间若允许用户再次点击确认（或按回车），会对同一批参数重复提交，产生多个相同节点。
+// busy=true 时拒绝一切新的写事务，从根源杜绝重复部署。
+function tryBeginWrite(){
+  if(S.busy){show('上一个操作仍在执行，请稍候…',false);return false;}
+  S.busy=true;return true;
+}
+function endWrite(){S.busy=false;}
+// 所有写事务收尾统一对账：无论成败都拉一遍最新列表与遥测，消除"服务端已变、视图停留旧快照"。
+async function refreshAll(){
+  await Promise.all([loadList(),loadSystem()]);
+}
 
 /* ---------- 登录 ---------- */
 $('btn-login').onclick=async()=>{
@@ -667,8 +679,12 @@ async function loadSystem(){
 /* ---------- 节点列表 ---------- */
 const PLABEL={reality:'VLESS · Reality',hy2:'Hysteria2',ss:'Shadowsocks 2022',tuic:'TUIC v5',trojan:'Trojan',vmess:'VMess · WS · TLS'};
 function renderRows(){
-  $('v-nodes').textContent=String(S.rows.length);
-  $('tb').innerHTML=S.rows.length?S.rows.map(r=>
+  // 兜底去重：即使后端 list 返回重复 tag（残留 meta/同名文件），矩阵也只显示一条，
+  // 避免"出现好几个相同的"节点。以 tag 为唯一键，保留首次出现。
+  const seen=Object.create(null);
+  const rows=S.rows.filter(r=>{const k=r&&r.tag?String(r.tag):'';if(!k||seen[k])return false;seen[k]=1;return true;});
+  $('v-nodes').textContent=String(rows.length);
+  $('tb').innerHTML=rows.length?rows.map(r=>
     '<tr>'+
     '<td><span class="st-dot"></span><span style="font:var(--fs-xs) var(--mono);color:var(--faint)">ACTIVE</span></td>'+
     '<td><code>'+esc(r.tag)+'</code></td>'+
@@ -808,16 +824,20 @@ function collectArgs(){
   return FIELDS[S.proto].map(([k])=>$('f-'+k).value.trim()||'auto');
 }
 async function doAdd(){
+  if(S.busy){show('上一个操作仍在执行，请稍候…',false);return;}
   const proto=S.proto,args=collectArgs();
   if(!args.length){show('请先填写参数',false);return;}
   openModal('确认部署 · '+(PLABEL[proto]||proto),
     '参数：<code>'+esc(args.join(' / '))+'</code><br>服务端将先备份，校验通过后重启。',
     async()=>{
+      if(!tryBeginWrite())return;
       try{
+        show('正在部署，事务含重启与端口校验，请稍候…',true);
         const j=await writeApi('add',[proto,...args]);
         $('out').textContent='[add '+proto+']\n'+(j.data?.stdout||'部署成功');
-        show('节点部署成功',true);await loadList();await loadSystem();
+        show('节点部署成功',true);
       }catch(err){show(err.message,false);}
+      finally{endWrite();await refreshAll();}
     },'执行部署');
 }
 
@@ -905,6 +925,7 @@ async function editConfig(name){
       '<div class="edit-grid">'+h+'</div>'+
       '<div class="hint">仅提交变化项；每项独立备份，check 通过后重启。密码留空表示不修改，填 auto 自动生成。标识仅小写字母/数字/连字符（1-32 位），改标识会同步重命名文件与 inbound tag。</div>',
       async()=>{
+        if(!tryBeginWrite())return;
         const changes=[];
         document.querySelectorAll('[data-edit]').forEach(el=>{
           const k=el.getAttribute('data-edit');
@@ -914,7 +935,7 @@ async function editConfig(name){
           if(k==='pass'&&cur==='')return;
           changes.push([k,cur||'auto']);
         });
-        if(!changes.length){show('没有需要保存的变化',false);return;}
+        if(!changes.length){endWrite();show('没有需要保存的变化',false);return;}
         if(changes.some(c=>c[0]==='method')){
           const i=changes.findIndex(c=>c[0]==='pass');
           if(i>=0)changes.splice(i,1);
@@ -941,8 +962,8 @@ async function editConfig(name){
           }
           $('out').textContent='[编辑] '+name+'\n'+all.map(c=>c[0]+' -> '+c[1]).join('\n')+'\n最终标识：'+cur;
           show('已保存 '+total+' 项',true);
-          await loadList();
         }catch(err){show(err.message,false);}
+        finally{endWrite();await refreshAll();}
       },'保存修改');
   }catch(e){show(e.message,false);}
 }
@@ -990,7 +1011,9 @@ async function loadEvents(force){
 
 /* ---------- 删除 ---------- */
 async function askDel(name){
+  if(S.busy){show('上一个操作仍在执行，请稍候…',false);return;}
   openModal('终止链路 / 删除','确认删除 <span class="kv">'+esc(name)+'</span>？<br><span style="color:var(--faint)">服务端会先自动备份，可用 sb rollback 恢复。</span>',async()=>{
+    if(!tryBeginWrite())return;
     // 乐观更新：立即从矩阵移除该行，不等待后端事务（备份→check→restart→端口确认，
     // 可能超过后端超时）。用户点击确认后节点应马上消失，而不是等刷新/重新登录。
     const idx=S.rows.findIndex(r=>r.tag===name);
@@ -1006,8 +1029,7 @@ async function askDel(name){
       show(e.message,false);
     }finally{
       // 无论成败都静默对账服务端真实状态，消除"超时已删但列表残留"
-      await loadList();
-      await loadSystem();
+      endWrite();await refreshAll();
     }
   },'确认删除');
 }
