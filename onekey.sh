@@ -26,10 +26,10 @@ log()  { printf '[%s] %s\n' "$(date '+%H:%M:%S')" "$*" >&2; }
 die()  { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 have() { command -v "$1" >/dev/null 2>&1; }
 
-# 安装完成汇总用红色显示；管道/重定向时不写 ANSI 码，避免污染日志。
+# 安装完成汇总用浅绿色显示；管道/重定向时不写 ANSI 码，避免污染日志。
 # SB_FORCE_COLOR=1 可在非 TTY 场景强制着色（便于截图/验证）。
 if [[ -t 1 || ${SB_FORCE_COLOR:-0} == 1 ]]; then
-  C_SUMMARY=$'\033[92m'   # 浅绿（亮绿），比原来的深红更易读
+  C_SUMMARY=$'\033[92m'   # 浅绿（亮绿），柔和易读
   C_RESET=$'\033[0m'
 else
   C_SUMMARY=""

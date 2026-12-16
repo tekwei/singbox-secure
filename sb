@@ -221,11 +221,79 @@ EOF
 }
 
 server_ip() {
-  local ip
-  ip=$(curl -fsS --max-time 4 https://api.ipify.org 2>/dev/null || true)
-  [[ -z $ip ]] && ip=$(hostname -I 2>/dev/null | awk '{print $1}')
-  [[ -z $ip ]] && ip=$(ip -4 addr show scope global 2>/dev/null | awk '/inet /{sub(/\/.*/,"",$2); print $2; exit}')
-  [[ -n $ip ]] || die "无法获取本机 IP，请显式指定域名/IP"
+  # 分享链接的连接地址必须是公网可达 IP。绝不能把私网 IP（如 NAT  VPS 上的
+  # 192.168.x.x）写进链接，否则客户端"连上代理却全网不通"。
+  # 取值优先级：
+  #   1) onekey 安装时识别并写入 web.json 的 public_ip（已校验为公网，最可靠）
+  #   2) 多端点 + UDP 路由法探测公网 IPv4（与 web/panelinfo.py 同一套校验，拒绝私网）
+  #   3) 都拿不到就报错，提示显式指定——绝不回退到 hostname -I 的私网地址
+  local ip=""
+  local web_cfg="$SELF/web.json"
+
+  # 1) 复用安装时持久化的公网 IP（无需再次联网，避免超时后错误回退）
+  if [[ -r $web_cfg ]] && have_cmd python3; then
+    ip=$(python3 - "$web_cfg" <<'PY' 2>/dev/null || true
+import json, sys, ipaddress
+try:
+    v = str(json.load(open(sys.argv[1], encoding="utf-8")).get("public_ip", "")).strip()
+    a = ipaddress.ip_address(v)
+    if a.version == 4 and a.is_global and not a.is_private:
+        print(v)
+except Exception:
+    pass
+PY
+)
+  fi
+
+  # 2) 多端点 + UDP 路由法探测公网 IPv4（只接受合法公网地址）
+  if [[ -z $ip ]] && have_cmd python3; then
+    ip=$(python3 - <<'PY' 2>/dev/null || true
+import ipaddress, socket, urllib.request
+ENDPOINTS = (
+    "https://api.ipify.org", "https://ifconfig.me/ip",
+    "https://icanhazip.com", "https://ipinfo.io/ip",
+)
+def valid(text):
+    text = (text or "").strip()
+    try:
+        a = ipaddress.ip_address(text)
+    except ValueError:
+        return ""
+    return text if (a.version == 4 and a.is_global and not a.is_private) else ""
+for url in ENDPOINTS:
+    try:
+        with urllib.request.urlopen(url, timeout=3) as r:
+            v = valid(r.read(64).decode("ascii", "ignore"))
+        if v:
+            print(v)
+            raise SystemExit(0)
+    except SystemExit:
+        raise
+    except Exception:
+        pass
+for target in ("8.8.8.8", "1.1.1.1"):
+    s = None
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.settimeout(1)
+        s.connect((target, 53))
+        v = valid(s.getsockname()[0])
+        if v:
+            print(v)
+            raise SystemExit(0)
+    except SystemExit:
+        raise
+    except Exception:
+        pass
+    finally:
+        if s is not None:
+            try: s.close()
+            except Exception: pass
+PY
+)
+  fi
+
+  [[ -n $ip ]] || die "无法自动识别公网 IP：出于安全考虑拒绝使用私网地址作为分享链接连接地址，请用 --ip 或显式指定公网 IP / 域名。"
   printf '%s' "$ip"
 }
 
