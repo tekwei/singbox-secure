@@ -5,7 +5,7 @@
 #   bash <(curl -fsSL https://github.com/tekwei/singbox-secure/raw/main/onekey.sh)
 set -euo pipefail
 
-ARCHIVE_URL="https://github.com/tekwei/singbox-secure/archive/b99bd7d52125af14346716b7178146f6d692c43f.tar.gz"
+ARCHIVE_URL="https://github.com/tekwei/singbox-secure/archive/2b1765cfb97de0430c8f1a3b45d8e8fc681176fd.tar.gz"
 EXPECT_SB_SHA256="91b14c270d909b213d7877b69e416509478f4c5660b965878ee44d50848c9372"
 EXPECT_INSTALL_SHA256="05317b2e3104b44c2f9f9312c6dde5b77dfbcbdae8c717dc4d66bbd074b3d392"
 SBDIR=/etc/sing-box
@@ -216,7 +216,7 @@ tar -xzf "$TMP/src.tar.gz" -C "$TMP" --strip-components=1 || die "源码解压�
 # 清单（安装器自身是信任根，不依赖从同一包下载的校验文件），逐个校验所有会被
 # root 执行/加载的运行时文件。
 cat > "$TMP/.expected-sha256" <<'SUMS'
-91b14c270d909b213d7877b69e416509478f4c5660b965878ee44d50848c9372  sb
+3ececeba6848d4d7c8b68d8862638c49034b51f6246e7b80643ba91e59177a06  sb
 05317b2e3104b44c2f9f9312c6dde5b77dfbcbdae8c717dc4d66bbd074b3d392  install.sh
 e8a7eeefeb49de89beeb57657b7257bebd942fcf15d4cbf02421150c1557d9f6  lib/common.sh
 27e83515c70d394840e745926864b27388faf5603fe6ee58aba50ce9af5ce2c0  lib/config.sh
