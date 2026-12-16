@@ -84,6 +84,9 @@ de221df993fbb43dab914312b26b0e09958479372c053aa997ec9ae71465d090  systemd/sing-b
 ca694fcee41924caa2bafbb71d8070f56afe91897addc89da64c4cf9390c4dac  systemd/sb-web.service
 SUMS
 ( cd "$TMP" && sha256sum -c .expected-sha256 ) || die "源码完整性校验失败（存在被篡改的文件，已拒绝安装）"
+# 单一真相源：期望哈希从刚校验过的清单读取，避免与独立变量不同步。
+EXPECT_SB_SHA256=$(awk '$2=="sb"{print $1; exit}' "$TMP/.expected-sha256")
+EXPECT_INSTALL_SHA256=$(awk '$2=="install.sh"{print $1; exit}' "$TMP/.expected-sha256")
 rm -f "$TMP/.expected-sha256"
 SB_SHA=$(sha256sum "$TMP/sb" | awk '{print $1}')
 [[ "$SB_SHA" == "$EXPECT_SB_SHA256" ]] || die "sb 校验失败（可能下载被篡改）"
