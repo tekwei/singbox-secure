@@ -605,7 +605,9 @@ function forceLogout(reason){
   $('login-msg').innerHTML='<div class="toast err" style="margin-top:14px;max-width:none">'+esc(reason)+'</div>';
 }
 async function api(action,opts={}){
-  const r=await fetch('/api/'+action,{
+  // GET 读操作加时间戳旁路，避免浏览器/中间层缓存导致列表停留在删除前的快照
+  const url='/api/'+action+(opts.noCache?('?t='+Date.now()):'');
+  const r=await fetch(url,{
     method:opts.method||'GET',
     headers:{'Content-Type':'application/json'},
     credentials:'same-origin',
@@ -664,27 +666,30 @@ async function loadSystem(){
 
 /* ---------- 节点列表 ---------- */
 const PLABEL={reality:'VLESS · Reality',hy2:'Hysteria2',ss:'Shadowsocks 2022',tuic:'TUIC v5',trojan:'Trojan',vmess:'VMess · WS · TLS'};
+function renderRows(){
+  $('v-nodes').textContent=String(S.rows.length);
+  $('tb').innerHTML=S.rows.length?S.rows.map(r=>
+    '<tr>'+
+    '<td><span class="st-dot"></span><span style="font:var(--fs-xs) var(--mono);color:var(--faint)">ACTIVE</span></td>'+
+    '<td><code>'+esc(r.tag)+'</code></td>'+
+    '<td><span class="tag '+esc(r.protocol)+'">'+esc(PLABEL[r.protocol]||r.protocol)+'</span></td>'+
+    '<td><span class="port">'+esc(r.port)+'</span></td>'+
+    '<td class="hostcell" title="'+esc(r.host+' / '+r.sni)+'">'+esc(r.host)+' / '+esc(r.sni)+'</td>'+
+    '<td>'+(r.insecure?'<span class="tag warn">自签</span>':'<span style="color:var(--faint)">—</span>')+'</td>'+
+    '<td><div class="ops">'+
+      '<button class="btn ghost" data-act="url" data-name="'+esc(r.tag)+'">链接</button>'+
+      '<button class="btn ghost" data-act="qr" data-name="'+esc(r.tag)+'">二维码</button>'+
+      '<button class="btn ghost" data-act="edit" data-name="'+esc(r.tag)+'">编辑</button>'+
+      '<button class="btn ghost" data-act="info" data-name="'+esc(r.tag)+'">详情</button>'+
+      '<button class="btn danger" data-act="del" data-name="'+esc(r.tag)+'">删除</button>'+
+    '</div></td></tr>'
+  ).join(''):
+  '<tr><td colspan="7"><div class="empty"><div class="glyph">＋</div><p>节点矩阵为空</p><small>在「协议部署」创建第一条，或使用 sb 命令行工具</small></div></td></tr>';
+}
 async function loadList(){
   try{
-    const j=await api('list');S.rows=j.data||[];
-    $('v-nodes').textContent=String(S.rows.length);
-    $('tb').innerHTML=S.rows.length?S.rows.map(r=>
-      '<tr>'+
-      '<td><span class="st-dot"></span><span style="font:var(--fs-xs) var(--mono);color:var(--faint)">ACTIVE</span></td>'+
-      '<td><code>'+esc(r.tag)+'</code></td>'+
-      '<td><span class="tag '+esc(r.protocol)+'">'+esc(PLABEL[r.protocol]||r.protocol)+'</span></td>'+
-      '<td><span class="port">'+esc(r.port)+'</span></td>'+
-      '<td class="hostcell" title="'+esc(r.host+' / '+r.sni)+'">'+esc(r.host)+' / '+esc(r.sni)+'</td>'+
-      '<td>'+(r.insecure?'<span class="tag warn">自签</span>':'<span style="color:var(--faint)">—</span>')+'</td>'+
-      '<td><div class="ops">'+
-        '<button class="btn ghost" data-act="url" data-name="'+esc(r.tag)+'">链接</button>'+
-        '<button class="btn ghost" data-act="qr" data-name="'+esc(r.tag)+'">二维码</button>'+
-        '<button class="btn ghost" data-act="edit" data-name="'+esc(r.tag)+'">编辑</button>'+
-        '<button class="btn ghost" data-act="info" data-name="'+esc(r.tag)+'">详情</button>'+
-        '<button class="btn danger" data-act="del" data-name="'+esc(r.tag)+'">删除</button>'+
-      '</div></td></tr>'
-    ).join(''):
-    '<tr><td colspan="7"><div class="empty"><div class="glyph">＋</div><p>节点矩阵为空</p><small>在「协议部署」创建第一条，或使用 sb 命令行工具</small></div></td></tr>';
+    const j=await api('list',{noCache:true});S.rows=j.data||[];
+    renderRows();
   }catch(e){show(e.message,false);}
 }
 $('tb').addEventListener('click',e=>{
@@ -986,8 +991,24 @@ async function loadEvents(force){
 /* ---------- 删除 ---------- */
 async function askDel(name){
   openModal('终止链路 / 删除','确认删除 <span class="kv">'+esc(name)+'</span>？<br><span style="color:var(--faint)">服务端会先自动备份，可用 sb rollback 恢复。</span>',async()=>{
-    try{await writeApi('del',[name]);show('已删除（已自动备份）',true);await loadList();await loadSystem();}
-    catch(e){show(e.message,false);}
+    // 乐观更新：立即从矩阵移除该行，不等待后端事务（备份→check→restart→端口确认，
+    // 可能超过后端超时）。用户点击确认后节点应马上消失，而不是等刷新/重新登录。
+    const idx=S.rows.findIndex(r=>r.tag===name);
+    const removed=idx>=0?S.rows.splice(idx,1)[0]:null;
+    if(removed)renderRows();
+    try{
+      await writeApi('del',[name]);
+      show('已删除（已自动备份）',true);
+    }catch(e){
+      // 后端确未删除才回滚该行；超时等情况下服务端可能已删，交给对账校准
+      if(removed)S.rows.splice(idx<0?S.rows.length:idx,0,removed);
+      if(removed)renderRows();
+      show(e.message,false);
+    }finally{
+      // 无论成败都静默对账服务端真实状态，消除"超时已删但列表残留"
+      await loadList();
+      await loadSystem();
+    }
   },'确认删除');
 }
 function openModal(title,body,fn,okLabel){

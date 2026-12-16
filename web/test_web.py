@@ -388,6 +388,21 @@ check("空预设字段不渲染箭头", "if(!list.length)return inputHtml;" in h
 check("旧 datalist 实现已移除", "list=\"host-presets\"" not in html
       and "datalist" not in html and "ensureHostPresets" not in html)
 
+# ---------- 删除即时刷新（节点矩阵残留修复） ----------
+# 根因：写操作（del）事务耗时可能超过后端超时 → 前端 catch 不刷新列表，
+# 服务端 meta 已删但视图停留在删除前快照，需刷新/重新登录才消失。
+check("list GET 带免缓存旁路", "opts.noCache?('?t='+Date.now()):''" in html
+      and "api('list',{noCache:true})" in html)
+check("列表渲染已抽为可复用函数", "function renderRows()" in html and "renderRows();" in html)
+check("删除采用乐观移除并即时重绘",
+      "S.rows.splice(idx,1)[0]" in html and "if(removed)renderRows();" in html)
+check("删除失败回滚该行", "S.rows.splice(idx<0?S.rows.length:idx,0,removed)" in html)
+check("删除后 finally 无条件对账服务端",
+      "}finally{" in html and "await loadList();" in html and "await loadSystem();" in html)
+# 后端写操作超时放宽，避免服务端已删却误报 502
+server_src = open(os.path.join(HERE, "server.py"), encoding="utf-8").read()
+check("写操作超时放宽至120s", "run_sb(cmd, timeout=120)" in server_src)
+
 srv.shutdown()
 shutil.rmtree(TMP, ignore_errors=True)
 print("\nWeb 测试结果：PASS=%d FAIL=%d" % (PASS, FAIL))

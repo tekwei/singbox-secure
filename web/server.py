@@ -617,8 +617,12 @@ class Handler(BaseHTTPRequestHandler):
             cmd = [action] + argv
             if action == "del":
                 cmd.append("--force")  # Web 层已做二次确认，CLI 交互确认无法使用
+            # 写操作含"备份→合并 config→check→restart→端口确认"，端口确认循环
+            # （SB_PORT_CHECK_TIMEOUT）在低负载机器上可能逼近甚至超过 30s。默认 run_sb
+            # 的 30s 上限会在服务端实际已删除后误报 502，令 Web 列表停在删除前快照。
+            # 放宽写操作超时，避免"服务端已删、前端显示失败/不刷新"。
             with WRITE_LOCK:
-                rc, out, err = run_sb(cmd)
+                rc, out, err = run_sb(cmd, timeout=120)
         else:
             cmd = [action] + argv
             rc, out, err = run_sb(cmd)
