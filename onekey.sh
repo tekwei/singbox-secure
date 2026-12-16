@@ -5,7 +5,7 @@
 #   bash <(curl -fsSL https://github.com/tekwei/singbox-secure/raw/main/onekey.sh)
 set -euo pipefail
 
-ARCHIVE_URL="https://github.com/tekwei/singbox-secure/archive/2b1765cfb97de0430c8f1a3b45d8e8fc681176fd.tar.gz"
+ARCHIVE_URL="https://github.com/tekwei/singbox-secure/archive/f0939a70a384de1407ebcb90c0d354bff6e9b23c.tar.gz"
 EXPECT_SB_SHA256="3ececeba6848d4d7c8b68d8862638c49034b51f6246e7b80643ba91e59177a06"
 EXPECT_INSTALL_SHA256="05317b2e3104b44c2f9f9312c6dde5b77dfbcbdae8c717dc4d66bbd074b3d392"
 SBDIR=/etc/sing-box
@@ -221,12 +221,12 @@ cat > "$TMP/.expected-sha256" <<'SUMS'
 e8a7eeefeb49de89beeb57657b7257bebd942fcf15d4cbf02421150c1557d9f6  lib/common.sh
 27e83515c70d394840e745926864b27388faf5603fe6ee58aba50ce9af5ce2c0  lib/config.sh
 1ba4db43dc2226711a8857766e57107218b2f37d090756e539213033bcdd31ef  lib/protocols.sh
-d162dc7f45bc3f9b04ab9f1c6e7b71c07e1e5416e90bbce8a8e2c78e3b1b167d  web/server.py
+e92745ad2d638a579dcaab6ce0b4932d8b9ba23ecec64acc6f6810abe30725ce  web/server.py
 5374b701dbc128b26776ebdaab0558d61cca58d7499207776d7495838796ae53  web/setup.py
 c91029a3ca4e3cc110c4fe813e83c24560c1a394bf4e1f485bc24605937d554f  web/public.py
 df2cf0d50edf2b57723dac0e0fd32e21a27911072fd661195c7e2b5a411af200  web/panelinfo.py
 a2d6d31a3e14517089b915cd2cfb639b1ced4d221d50521dc624c7995888a7c4  web/qrcode.py
-904d8882af6f043cc9e8b419dd697e97a3c5166b873b3dff5f68fab0f2888889  web/index.html
+4a48342866ff10a74173d9b992d0a57504877b1c3ac5b3dade03c613e5f83cd7  web/index.html
 de221df993fbb43dab914312b26b0e09958479372c053aa997ec9ae71465d090  systemd/sing-box.service
 ca694fcee41924caa2bafbb71d8070f56afe91897addc89da64c4cf9390c4dac  systemd/sb-web.service
 SUMS
